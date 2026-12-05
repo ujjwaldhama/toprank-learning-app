@@ -18,6 +18,9 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
+      - name: Preserve TOPRANK Source
+        run: cp lib/main.dart /tmp/toprank_main.dart
+
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
@@ -32,6 +35,9 @@ jobs:
 
       - name: Create Android Project
         run: flutter create --platforms=android .
+
+      - name: Restore TOPRANK Source
+        run: cp /tmp/toprank_main.dart lib/main.dart
 
       - name: Install Dependencies
         run: flutter pub get
