@@ -20,24 +20,6 @@ jobs:
         with:
           ref: main
 
-      - name: Debug Repository
-        run: |
-          echo "Current directory:"
-          pwd
-          echo "Root files:"
-          ls -la
-          echo "Tracked files:"
-          git ls-files
-          echo "Checking TOPRANK files:"
-          test -f lib/main.dart
-          test -f pubspec.yaml
-
-      - name: Preserve TOPRANK Source
-        run: |
-          mkdir -p /tmp/toprank_backup
-          cp lib/main.dart /tmp/toprank_backup/main.dart
-          cp pubspec.yaml /tmp/toprank_backup/pubspec.yaml
-
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
@@ -50,6 +32,13 @@ jobs:
           channel: stable
           cache: true
 
+      - name: Backup TOPRANK Files
+        run: |
+          mkdir -p /tmp/toprank_backup
+          cp lib/main.dart /tmp/toprank_backup/main.dart
+          cp pubspec.yaml /tmp/toprank_backup/pubspec.yaml
+          cp google-services.json /tmp/toprank_backup/google-services.json
+
       - name: Create Android Project
         run: flutter create --platforms=android .
 
@@ -57,6 +46,31 @@ jobs:
         run: |
           cp /tmp/toprank_backup/main.dart lib/main.dart
           cp /tmp/toprank_backup/pubspec.yaml pubspec.yaml
+          mkdir -p android/app
+          cp /tmp/toprank_backup/google-services.json android/app/google-services.json
+
+      - name: Configure Firebase Android
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          p = Path("android/app/build.gradle.kts")
+          s = p.read_text()
+
+          s = re.sub(
+              r'applicationId\s*=\s*"[^"]+"',
+              'applicationId = "com.toprank.learning"',
+              s
+          )
+
+          s = s.replace(
+              'id("com.android.application")',
+              'id("com.android.application")\n    id("com.google.gms.google-services") version "4.4.4"'
+          )
+
+          p.write_text(s)
+          PY
 
       - name: Install Dependencies
         run: flutter pub get
