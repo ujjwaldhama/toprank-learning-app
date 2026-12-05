@@ -1,15 +1,21 @@
 
 import 'package:flutter/material.dart';
-
-void main() {
-  runApp(const TopRankApp());
-}
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 
 const Color lime = Color(0xFFA3E635);
 const Color dark = Color(0xFF172015);
 const Color background = Color(0xFFFFFFFF);
 const Color lightGreen = Color(0xFFF7FEE7);
 const Color secondaryText = Color(0xFF687364);
+const Color green = Color(0xFF65A30D);
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await Firebase.initializeApp();
+  runApp(const TopRankApp());
+}
 
 class TopRankApp extends StatelessWidget {
   const TopRankApp({super.key});
@@ -33,14 +39,49 @@ class TopRankApp extends StatelessWidget {
           backgroundColor: background,
           foregroundColor: dark,
           elevation: 0,
-          centerTitle: false,
         ),
         useMaterial3: true,
       ),
-      home: const LoginScreen(),
+      home: const AuthGate(),
     );
   }
 }
+
+// AUTH GATE
+
+class AuthGate extends StatelessWidget {
+  const AuthGate({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<User?>(
+      stream: FirebaseAuth.instance.authStateChanges(),
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return const Scaffold(
+            body: Center(child: CircularProgressIndicator()),
+          );
+        }
+
+        if (snapshot.hasData) {
+          return const HomeScreen();
+        }
+
+        return const LoginScreen();
+      },
+    );
+  }
+}
+
+// COMMON MESSAGE
+
+void showMessage(BuildContext context, String message) {
+  ScaffoldMessenger.of(context).showSnackBar(
+    SnackBar(content: Text(message)),
+  );
+}
+
+// LOGIN SCREEN
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -52,6 +93,8 @@ class LoginScreen extends StatefulWidget {
 class _LoginScreenState extends State<LoginScreen> {
   final email = TextEditingController();
   final password = TextEditingController();
+  bool loading = false;
+  bool hidePassword = true;
 
   @override
   void dispose() {
@@ -60,22 +103,26 @@ class _LoginScreenState extends State<LoginScreen> {
     super.dispose();
   }
 
-  void login() {
+  Future<void> login() async {
     if (email.text.trim().isEmpty || password.text.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Please enter email and password'),
-        ),
-      );
+      showMessage(context, 'Please enter email and password');
       return;
     }
 
-    Navigator.pushReplacement(
-      context,
-      MaterialPageRoute(
-        builder: (_) => const HomeScreen(),
-      ),
-    );
+    setState(() => loading = true);
+
+    try {
+      await FirebaseAuth.instance.signInWithEmailAndPassword(
+        email: email.text.trim(),
+        password: password.text,
+      );
+    } on FirebaseAuthException catch (e) {
+      showMessage(context, authError(e.code));
+    } catch (_) {
+      showMessage(context, 'Something went wrong. Please try again.');
+    }
+
+    if (mounted) setState(() => loading = false);
   }
 
   @override
@@ -87,38 +134,8 @@ class _LoginScreenState extends State<LoginScreen> {
             padding: const EdgeInsets.all(25),
             child: Column(
               children: [
-                Container(
-                  height: 90,
-                  width: 90,
-                  decoration: BoxDecoration(
-                    color: lightGreen,
-                    borderRadius: BorderRadius.circular(28),
-                  ),
-                  child: const Icon(
-                    Icons.school_rounded,
-                    color: Color(0xFF65A30D),
-                    size: 55,
-                  ),
-                ),
-                const SizedBox(height: 20),
-                const Text(
-                  'TOPRANK',
-                  style: TextStyle(
-                    fontSize: 34,
-                    fontWeight: FontWeight.w900,
-                    color: dark,
-                    letterSpacing: 2,
-                  ),
-                ),
-                const SizedBox(height: 7),
-                const Text(
-                  'Learn Smart. Rank Higher.',
-                  style: TextStyle(
-                    color: secondaryText,
-                    fontSize: 14,
-                  ),
-                ),
-                const SizedBox(height: 55),
+                const BrandLogo(),
+                const SizedBox(height: 45),
                 const Align(
                   alignment: Alignment.centerLeft,
                   child: Text(
@@ -150,39 +167,72 @@ class _LoginScreenState extends State<LoginScreen> {
                 const SizedBox(height: 17),
                 TextField(
                   controller: password,
-                  obscureText: true,
+                  obscureText: hidePassword,
                   decoration: inputDecoration(
                     'Password',
                     Icons.lock_outline,
+                  ).copyWith(
+                    suffixIcon: IconButton(
+                      icon: Icon(
+                        hidePassword
+                            ? Icons.visibility_outlined
+                            : Icons.visibility_off_outlined,
+                      ),
+                      onPressed: () {
+                        setState(() => hidePassword = !hidePassword);
+                      },
+                    ),
                   ),
                 ),
-                const SizedBox(height: 25),
-                SizedBox(
-                  height: 55,
-                  width: double.infinity,
-                  child: ElevatedButton(
-                    onPressed: login,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: lime,
-                      foregroundColor: dark,
-                      elevation: 0,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(15),
-                      ),
-                    ),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton(
+                    onPressed: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => const ForgotPasswordScreen(),
+                        ),
+                      );
+                    },
                     child: const Text(
-                      'LOGIN',
-                      style: TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 16,
-                      ),
+                      'Forgot Password?',
+                      style: TextStyle(color: green),
                     ),
                   ),
                 ),
-                const SizedBox(height: 20),
-                const Text(
-                  'New student? Signup coming soon.',
-                  style: TextStyle(color: secondaryText),
+                const SizedBox(height: 12),
+                primaryButton(
+                  text: 'LOGIN',
+                  loading: loading,
+                  onPressed: login,
+                ),
+                const SizedBox(height: 18),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    const Text(
+                      'New student? ',
+                      style: TextStyle(color: secondaryText),
+                    ),
+                    TextButton(
+                      onPressed: () {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => const SignupScreen(),
+                          ),
+                        );
+                      },
+                      child: const Text(
+                        'Create Account',
+                        style: TextStyle(
+                          color: green,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -193,43 +243,285 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 }
 
-InputDecoration inputDecoration(String label, IconData icon) {
-  return InputDecoration(
-    labelText: label,
-    labelStyle: const TextStyle(color: secondaryText),
-    prefixIcon: Icon(
-      icon,
-      color: Color(0xFF65A30D),
-    ),
-    filled: true,
-    fillColor: const Color(0xFFF8FAF5),
-    border: OutlineInputBorder(
-      borderRadius: BorderRadius.circular(15),
-      borderSide: const BorderSide(
-        color: Color(0xFFE5E7EB),
-      ),
-    ),
-    enabledBorder: OutlineInputBorder(
-      borderRadius: BorderRadius.circular(15),
-      borderSide: const BorderSide(
-        color: Color(0xFFE5E7EB),
-      ),
-    ),
-    focusedBorder: OutlineInputBorder(
-      borderRadius: BorderRadius.circular(15),
-      borderSide: const BorderSide(
-        color: lime,
-        width: 2,
-      ),
-    ),
-  );
+// SIGNUP SCREEN
+
+class SignupScreen extends StatefulWidget {
+  const SignupScreen({super.key});
+
+  @override
+  State<SignupScreen> createState() => _SignupScreenState();
 }
+
+class _SignupScreenState extends State<SignupScreen> {
+  final name = TextEditingController();
+  final email = TextEditingController();
+  final password = TextEditingController();
+  final confirmPassword = TextEditingController();
+
+  bool loading = false;
+  bool hidePassword = true;
+
+  @override
+  void dispose() {
+    name.dispose();
+    email.dispose();
+    password.dispose();
+    confirmPassword.dispose();
+    super.dispose();
+  }
+
+  Future<void> signup() async {
+    if (name.text.trim().isEmpty ||
+        email.text.trim().isEmpty ||
+        password.text.isEmpty ||
+        confirmPassword.text.isEmpty) {
+      showMessage(context, 'Please fill all fields');
+      return;
+    }
+
+    if (password.text.length < 6) {
+      showMessage(context, 'Password must be at least 6 characters');
+      return;
+    }
+
+    if (password.text != confirmPassword.text) {
+      showMessage(context, 'Passwords do not match');
+      return;
+    }
+
+    setState(() => loading = true);
+
+    try {
+      final credential = await FirebaseAuth.instance
+          .createUserWithEmailAndPassword(
+        email: email.text.trim(),
+        password: password.text,
+      );
+
+      final user = credential.user;
+
+      if (user != null) {
+        await user.updateDisplayName(name.text.trim());
+
+        await FirebaseFirestore.instance
+            .collection('users')
+            .doc(user.uid)
+            .set({
+          'uid': user.uid,
+          'name': name.text.trim(),
+          'email': email.text.trim(),
+          'role': 'student',
+          'createdAt': FieldValue.serverTimestamp(),
+        });
+      }
+
+      if (mounted) {
+        showMessage(context, 'Account created successfully!');
+      }
+    } on FirebaseAuthException catch (e) {
+      showMessage(context, authError(e.code));
+    } catch (_) {
+      showMessage(
+        context,
+        'Account created, but profile setup failed. Please contact support.',
+      );
+    }
+
+    if (mounted) setState(() => loading = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Create Account')),
+      body: SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            children: [
+              const BrandLogo(),
+              const SizedBox(height: 35),
+              const Text(
+                'Join TOPRANK!',
+                style: TextStyle(
+                  fontSize: 26,
+                  fontWeight: FontWeight.bold,
+                  color: dark,
+                ),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'Create your student account.',
+                style: TextStyle(color: secondaryText),
+              ),
+              const SizedBox(height: 28),
+              TextField(
+                controller: name,
+                textCapitalization: TextCapitalization.words,
+                decoration: inputDecoration(
+                  'Full Name',
+                  Icons.person_outline,
+                ),
+              ),
+              const SizedBox(height: 15),
+              TextField(
+                controller: email,
+                keyboardType: TextInputType.emailAddress,
+                decoration: inputDecoration(
+                  'Email Address',
+                  Icons.email_outlined,
+                ),
+              ),
+              const SizedBox(height: 15),
+              TextField(
+                controller: password,
+                obscureText: hidePassword,
+                decoration: inputDecoration(
+                  'Password',
+                  Icons.lock_outline,
+                ).copyWith(
+                  suffixIcon: IconButton(
+                    icon: Icon(
+                      hidePassword
+                          ? Icons.visibility_outlined
+                          : Icons.visibility_off_outlined,
+                    ),
+                    onPressed: () {
+                      setState(() => hidePassword = !hidePassword);
+                    },
+                  ),
+                ),
+              ),
+              const SizedBox(height: 15),
+              TextField(
+                controller: confirmPassword,
+                obscureText: true,
+                decoration: inputDecoration(
+                  'Confirm Password',
+                  Icons.lock_reset_outlined,
+                ),
+              ),
+              const SizedBox(height: 25),
+              primaryButton(
+                text: 'CREATE ACCOUNT',
+                loading: loading,
+                onPressed: signup,
+              ),
+              const SizedBox(height: 15),
+              const Text(
+                'By creating an account, you agree to use TOPRANK responsibly.',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: secondaryText,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// FORGOT PASSWORD
+
+class ForgotPasswordScreen extends StatefulWidget {
+  const ForgotPasswordScreen({super.key});
+
+  @override
+  State<ForgotPasswordScreen> createState() =>
+      _ForgotPasswordScreenState();
+}
+
+class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
+  final email = TextEditingController();
+  bool loading = false;
+
+  @override
+  void dispose() {
+    email.dispose();
+    super.dispose();
+  }
+
+  Future<void> resetPassword() async {
+    if (email.text.trim().isEmpty) {
+      showMessage(context, 'Enter your email address');
+      return;
+    }
+
+    setState(() => loading = true);
+
+    try {
+      await FirebaseAuth.instance.sendPasswordResetEmail(
+        email: email.text.trim(),
+      );
+      if (mounted) {
+        showMessage(context, 'Password reset email sent. Check your inbox.');
+      }
+    } on FirebaseAuthException catch (e) {
+      showMessage(context, authError(e.code));
+    } catch (_) {
+      showMessage(context, 'Something went wrong');
+    }
+
+    if (mounted) setState(() => loading = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Reset Password')),
+      body: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const SizedBox(height: 25),
+            const Text(
+              'Forgot Password?',
+              style: TextStyle(
+                fontSize: 26,
+                fontWeight: FontWeight.bold,
+                color: dark,
+              ),
+            ),
+            const SizedBox(height: 10),
+            const Text(
+              'Enter your registered email. We will send you a password reset link.',
+              style: TextStyle(color: secondaryText),
+            ),
+            const SizedBox(height: 25),
+            TextField(
+              controller: email,
+              keyboardType: TextInputType.emailAddress,
+              decoration: inputDecoration(
+                'Email Address',
+                Icons.email_outlined,
+              ),
+            ),
+            const SizedBox(height: 22),
+            primaryButton(
+              text: 'SEND RESET LINK',
+              loading: loading,
+              onPressed: resetPassword,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// HOME SCREEN
 
 class HomeScreen extends StatelessWidget {
   const HomeScreen({super.key});
 
   @override
   Widget build(BuildContext context) {
+    final user = FirebaseAuth.instance.currentUser;
+
     return Scaffold(
       appBar: AppBar(
         title: const Text(
@@ -241,11 +533,14 @@ class HomeScreen extends StatelessWidget {
         ),
         actions: [
           IconButton(
-            onPressed: () {},
-            icon: const Icon(Icons.notifications_none),
-          ),
-          IconButton(
-            onPressed: () {},
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => const ProfileScreen(),
+                ),
+              );
+            },
             icon: const Icon(Icons.person_outline),
           ),
         ],
@@ -259,28 +554,28 @@ class HomeScreen extends StatelessWidget {
               color: lightGreen,
               borderRadius: BorderRadius.circular(22),
             ),
-            child: const Column(
+            child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
+                const Text(
                   'HELLO, STUDENT 👋',
                   style: TextStyle(
-                    color: Color(0xFF65A30D),
+                    color: green,
                     fontWeight: FontWeight.bold,
                     letterSpacing: 1,
                   ),
                 ),
-                SizedBox(height: 12),
+                const SizedBox(height: 12),
                 Text(
-                  'Ready to achieve\nyour goals?',
-                  style: TextStyle(
-                    fontSize: 27,
+                  'Welcome ${user?.displayName?.isNotEmpty == true ? user!.displayName!.split(' ').first : 'Student'}!',
+                  style: const TextStyle(
+                    fontSize: 25,
                     fontWeight: FontWeight.w900,
                     color: dark,
                   ),
                 ),
-                SizedBox(height: 10),
-                Text(
+                const SizedBox(height: 10),
+                const Text(
                   'Your learning journey starts here.',
                   style: TextStyle(color: secondaryText),
                 ),
@@ -318,11 +613,11 @@ class HomeScreen extends StatelessWidget {
         ],
       ),
       bottomNavigationBar: BottomNavigationBar(
-        selectedItemColor: Color(0xFF65A30D),
+        selectedItemColor: green,
         unselectedItemColor: secondaryText,
         backgroundColor: Colors.white,
         currentIndex: 0,
-        items: [
+        items: const [
           BottomNavigationBarItem(
             icon: Icon(Icons.home_rounded),
             label: 'Home',
@@ -343,77 +638,72 @@ class HomeScreen extends StatelessWidget {
   void openBatch(BuildContext context) {
     Navigator.push(
       context,
-      MaterialPageRoute(
-        builder: (_) => const BatchScreen(),
-      ),
+      MaterialPageRoute(builder: (_) => const BatchScreen()),
     );
   }
 }
 
-class BatchCard extends StatelessWidget {
-  final String title;
-  final String subtitle;
-  final IconData icon;
-  final VoidCallback onTap;
+// PROFILE SCREEN
 
-  const BatchCard({
-    super.key,
-    required this.title,
-    required this.subtitle,
-    required this.icon,
-    required this.onTap,
-  });
+class ProfileScreen extends StatelessWidget {
+  const ProfileScreen({super.key});
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      color: Colors.white,
-      elevation: 1,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18),
-        side: const BorderSide(
-          color: Color(0xFFEDF0E9),
+    final user = FirebaseAuth.instance.currentUser;
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('My Profile')),
+      body: Padding(
+        padding: const EdgeInsets.all(22),
+        child: Column(
+          children: [
+            const CircleAvatar(
+              radius: 42,
+              backgroundColor: lightGreen,
+              child: Icon(
+                Icons.person,
+                size: 48,
+                color: green,
+              ),
+            ),
+            const SizedBox(height: 18),
+            Text(
+              user?.displayName ?? 'Student',
+              style: const TextStyle(
+                fontSize: 22,
+                fontWeight: FontWeight.bold,
+                color: dark,
+              ),
+            ),
+            const SizedBox(height: 7),
+            Text(
+              user?.email ?? '',
+              style: const TextStyle(color: secondaryText),
+            ),
+            const SizedBox(height: 30),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: () async {
+                  await FirebaseAuth.instance.signOut();
+                },
+                icon: const Icon(Icons.logout),
+                label: const Text('LOGOUT'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Colors.red,
+                  padding: const EdgeInsets.all(15),
+                ),
+              ),
+            ),
+          ],
         ),
-      ),
-      child: ListTile(
-        contentPadding: const EdgeInsets.all(16),
-        leading: Container(
-          height: 52,
-          width: 52,
-          decoration: BoxDecoration(
-            color: lightGreen,
-            borderRadius: BorderRadius.circular(14),
-          ),
-          child: Icon(
-            icon,
-            color: Color(0xFF65A30D),
-            size: 28,
-          ),
-        ),
-        title: Text(
-          title,
-          style: const TextStyle(
-            color: dark,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-        subtitle: Padding(
-          padding: const EdgeInsets.only(top: 7),
-          child: Text(
-            subtitle,
-            style: const TextStyle(color: secondaryText),
-          ),
-        ),
-        trailing: const Icon(
-          Icons.arrow_forward_ios,
-          color: Color(0xFF65A30D),
-          size: 16,
-        ),
-        onTap: onTap,
       ),
     );
   }
 }
+
+// BATCH SCREEN
 
 class BatchScreen extends StatelessWidget {
   const BatchScreen({super.key});
@@ -446,7 +736,7 @@ class BatchScreen extends StatelessWidget {
               children: [
                 Icon(
                   Icons.workspace_premium_rounded,
-                  color: Color(0xFF65A30D),
+                  color: green,
                   size: 42,
                 ),
                 SizedBox(height: 15),
@@ -467,7 +757,7 @@ class BatchScreen extends StatelessWidget {
                 Text(
                   'LIFETIME ACCESS',
                   style: TextStyle(
-                    color: Color(0xFF65A30D),
+                    color: green,
                     fontWeight: FontWeight.bold,
                   ),
                 ),
@@ -504,13 +794,12 @@ class BatchScreen extends StatelessWidget {
   }
 }
 
+// FOLDER SCREEN
+
 class FolderScreen extends StatelessWidget {
   final String title;
 
-  const FolderScreen({
-    super.key,
-    required this.title,
-  });
+  const FolderScreen({super.key, required this.title});
 
   @override
   Widget build(BuildContext context) {
@@ -551,6 +840,8 @@ class FolderScreen extends StatelessWidget {
   }
 }
 
+// SUBFOLDER SCREEN
+
 class SubFolderScreen extends StatelessWidget {
   const SubFolderScreen({super.key});
 
@@ -568,9 +859,7 @@ class SubFolderScreen extends StatelessWidget {
               Navigator.push(
                 context,
                 MaterialPageRoute(
-                  builder: (_) => const ContentScreen(
-                    title: 'Lectures',
-                  ),
+                  builder: (_) => const ContentScreen(title: 'Lectures'),
                 ),
               );
             },
@@ -582,9 +871,7 @@ class SubFolderScreen extends StatelessWidget {
               Navigator.push(
                 context,
                 MaterialPageRoute(
-                  builder: (_) => const ContentScreen(
-                    title: 'Notes',
-                  ),
+                  builder: (_) => const ContentScreen(title: 'Notes'),
                 ),
               );
             },
@@ -594,6 +881,110 @@ class SubFolderScreen extends StatelessWidget {
     );
   }
 }
+
+// CONTENT SCREEN
+
+class ContentScreen extends StatelessWidget {
+  final String title;
+
+  const ContentScreen({super.key, required this.title});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(title)),
+      body: const Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.video_library_outlined,
+              color: green,
+              size: 60,
+            ),
+            SizedBox(height: 15),
+            Text(
+              'Study content will appear here.',
+              style: TextStyle(
+                fontSize: 17,
+                color: dark,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            SizedBox(height: 8),
+            Text(
+              'Admin will add links and resources.',
+              style: TextStyle(color: secondaryText),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// BATCH CARD
+
+class BatchCard extends StatelessWidget {
+  final String title;
+  final String subtitle;
+  final IconData icon;
+  final VoidCallback onTap;
+
+  const BatchCard({
+    super.key,
+    required this.title,
+    required this.subtitle,
+    required this.icon,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      color: Colors.white,
+      elevation: 1,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: const BorderSide(color: Color(0xFFEDF0E9)),
+      ),
+      child: ListTile(
+        contentPadding: const EdgeInsets.all(16),
+        leading: Container(
+          height: 52,
+          width: 52,
+          decoration: BoxDecoration(
+            color: lightGreen,
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: Icon(icon, color: green, size: 28),
+        ),
+        title: Text(
+          title,
+          style: const TextStyle(
+            color: dark,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        subtitle: Padding(
+          padding: const EdgeInsets.only(top: 7),
+          child: Text(
+            subtitle,
+            style: const TextStyle(color: secondaryText),
+          ),
+        ),
+        trailing: const Icon(
+          Icons.arrow_forward_ios,
+          color: green,
+          size: 16,
+        ),
+        onTap: onTap,
+      ),
+    );
+  }
+}
+
+// FOLDER TILE
 
 class FolderTile extends StatelessWidget {
   final String title;
@@ -615,20 +1006,14 @@ class FolderTile extends StatelessWidget {
       margin: const EdgeInsets.only(bottom: 12),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
-        side: const BorderSide(
-          color: Color(0xFFE5EADF),
-        ),
+        side: const BorderSide(color: Color(0xFFE5EADF)),
       ),
       child: ListTile(
         contentPadding: const EdgeInsets.symmetric(
           horizontal: 17,
           vertical: 7,
         ),
-        leading: Icon(
-          icon,
-          color: Color(0xFF65A30D),
-          size: 27,
-        ),
+        leading: Icon(icon, color: green, size: 27),
         title: Text(
           title,
           style: const TextStyle(
@@ -636,54 +1021,141 @@ class FolderTile extends StatelessWidget {
             fontWeight: FontWeight.w600,
           ),
         ),
-        trailing: const Icon(
-          Icons.chevron_right,
-          color: Color(0xFF65A30D),
-        ),
+        trailing: const Icon(Icons.chevron_right, color: green),
         onTap: onTap,
       ),
     );
   }
 }
 
-class ContentScreen extends StatelessWidget {
-  final String title;
+// BRAND LOGO
 
-  const ContentScreen({
-    super.key,
-    required this.title,
-  });
+class BrandLogo extends StatelessWidget {
+  const BrandLogo({super.key});
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: Text(title)),
-      body: Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: const [
-            Icon(
-              Icons.video_library_outlined,
-              color: Color(0xFF65A30D),
-              size: 60,
-            ),
-            SizedBox(height: 15),
-            Text(
-              'Study content will appear here.',
-              style: TextStyle(
-                fontSize: 17,
-                color: dark,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-            SizedBox(height: 8),
-            Text(
-              'Admin will add links and resources.',
-              style: TextStyle(color: secondaryText),
-            ),
-          ],
+    return Column(
+      children: [
+        Container(
+          height: 90,
+          width: 90,
+          decoration: BoxDecoration(
+            color: lightGreen,
+            borderRadius: BorderRadius.circular(28),
+          ),
+          child: const Icon(
+            Icons.school_rounded,
+            color: green,
+            size: 55,
+          ),
+        ),
+        const SizedBox(height: 20),
+        const Text(
+          'TOPRANK',
+          style: TextStyle(
+            fontSize: 34,
+            fontWeight: FontWeight.w900,
+            color: dark,
+            letterSpacing: 2,
+          ),
+        ),
+        const SizedBox(height: 7),
+        const Text(
+          'Learn Smart. Rank Higher.',
+          style: TextStyle(color: secondaryText, fontSize: 14),
+        ),
+      ],
+    );
+  }
+}
+
+// COMMON BUTTON
+
+Widget primaryButton({
+  required String text,
+  required bool loading,
+  required VoidCallback onPressed,
+}) {
+  return SizedBox(
+    height: 55,
+    width: double.infinity,
+    child: ElevatedButton(
+      onPressed: loading ? null : onPressed,
+      style: ElevatedButton.styleFrom(
+        backgroundColor: lime,
+        foregroundColor: dark,
+        elevation: 0,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(15),
         ),
       ),
-    );
+      child: loading
+          ? const SizedBox(
+              height: 23,
+              width: 23,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: dark,
+              ),
+            )
+          : Text(
+              text,
+              style: const TextStyle(
+                fontWeight: FontWeight.bold,
+                fontSize: 16,
+              ),
+            ),
+    ),
+  );
+}
+
+// INPUT DECORATION
+
+InputDecoration inputDecoration(String label, IconData icon) {
+  return InputDecoration(
+    labelText: label,
+    labelStyle: const TextStyle(color: secondaryText),
+    prefixIcon: Icon(icon, color: green),
+    filled: true,
+    fillColor: const Color(0xFFF8FAF5),
+    border: OutlineInputBorder(
+      borderRadius: BorderRadius.circular(15),
+      borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
+    ),
+    enabledBorder: OutlineInputBorder(
+      borderRadius: BorderRadius.circular(15),
+      borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
+    ),
+    focusedBorder: OutlineInputBorder(
+      borderRadius: BorderRadius.circular(15),
+      borderSide: const BorderSide(color: lime, width: 2),
+    ),
+  );
+}
+
+// FIREBASE ERROR MESSAGES
+
+String authError(String code) {
+  switch (code) {
+    case 'email-already-in-use':
+      return 'This email is already registered.';
+    case 'invalid-email':
+      return 'Please enter a valid email address.';
+    case 'weak-password':
+      return 'Please choose a stronger password.';
+    case 'user-not-found':
+      return 'No account found with this email.';
+    case 'wrong-password':
+    case 'invalid-credential':
+      return 'Incorrect email or password.';
+    case 'user-disabled':
+      return 'This account has been disabled.';
+    case 'too-many-requests':
+      return 'Too many attempts. Please try again later.';
+    case 'network-request-failed':
+      return 'Network error. Check your internet connection.';
+    default:
+      return 'Something went wrong. Please try again.';
   }
 }
