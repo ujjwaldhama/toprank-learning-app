@@ -317,7 +317,7 @@ class HomeScreen extends StatelessWidget {
           ),
         ],
       ),
-      bottomNavigationBar: const BottomNavigationBar(
+      bottomNavigationBar: BottomNavigationBar(
         selectedItemColor: Color(0xFF65A30D),
         unselectedItemColor: secondaryText,
         backgroundColor: Colors.white,
