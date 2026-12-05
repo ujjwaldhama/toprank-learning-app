@@ -17,31 +17,26 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
+        with:
+          ref: main
 
-      - name: Check Project Files
+      - name: Debug Repository
         run: |
           echo "Current directory:"
           pwd
-          echo "Repository files:"
+          echo "Root files:"
           ls -la
-          echo "Finding main.dart:"
-          find . -maxdepth 6 -type f -name main.dart -print
-          echo "Finding pubspec.yaml:"
-          find . -maxdepth 6 -type f -name pubspec.yaml -print
-
-      - name: Locate TOPRANK Project
-        run: |
-          MAIN_FILE=$(find . -maxdepth 6 -type f -path "*/lib/main.dart" | head -n 1)
-          if [ -z "$MAIN_FILE" ]; then
-            echo "ERROR: lib/main.dart not found"
-            exit 1
-          fi
-          PROJECT_DIR=$(dirname "$(dirname "$MAIN_FILE")")
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Found project at: $PROJECT_DIR"
+          echo "Tracked files:"
+          git ls-files
+          echo "Checking TOPRANK files:"
+          test -f lib/main.dart
+          test -f pubspec.yaml
 
       - name: Preserve TOPRANK Source
-        run: cp "$PROJECT_DIR/lib/main.dart" /tmp/toprank_main.dart
+        run: |
+          mkdir -p /tmp/toprank_backup
+          cp lib/main.dart /tmp/toprank_backup/main.dart
+          cp pubspec.yaml /tmp/toprank_backup/pubspec.yaml
 
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -56,24 +51,22 @@ jobs:
           cache: true
 
       - name: Create Android Project
-        working-directory: ${{ env.PROJECT_DIR }}
         run: flutter create --platforms=android .
 
-      - name: Restore TOPRANK Source
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: cp /tmp/toprank_main.dart lib/main.dart
+      - name: Restore TOPRANK Files
+        run: |
+          cp /tmp/toprank_backup/main.dart lib/main.dart
+          cp /tmp/toprank_backup/pubspec.yaml pubspec.yaml
 
       - name: Install Dependencies
-        working-directory: ${{ env.PROJECT_DIR }}
         run: flutter pub get
 
       - name: Build Release APK
-        working-directory: ${{ env.PROJECT_DIR }}
         run: flutter build apk --release
 
       - name: Upload TOPRANK APK
         uses: actions/upload-artifact@v4
         with:
           name: TOPRANK-Android-APK
-          path: ${{ env.PROJECT_DIR }}/build/app/outputs/flutter-apk/app-release.apk
+          path: build/app/outputs/flutter-apk/app-release.apk
           retention-days: 30
