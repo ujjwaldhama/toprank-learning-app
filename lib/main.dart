@@ -1,5 +1,5 @@
-
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -15,7 +15,6 @@ const Color lightGreen = Color(0xFFF7FEE7);
 const Color secondaryText = Color(0xFF687364);
 const Color green = Color(0xFF65A30D);
 
-// SUPABASE CONFIGURATION
 const String supabaseUrl =
     'https://vjldulmsdzmgszdknmhj.supabase.co';
 
@@ -1263,7 +1262,6 @@ class _BatchEditorDialogState extends State<BatchEditorDialog> {
     }
 
     final result = jsonDecode(response.body);
-
     final url = result['imageUrl']?.toString();
 
     if (url == null || url.isEmpty) {
@@ -1275,15 +1273,22 @@ class _BatchEditorDialogState extends State<BatchEditorDialog> {
 
   Widget thumbnailPreview() {
     if (selectedImage != null) {
-      return FutureBuilder<List<int>>(
+      return FutureBuilder<Uint8List>(
         future: selectedImage!.readAsBytes(),
         builder: (context, snapshot) {
           if (snapshot.hasData) {
             return Image.memory(
-              snapshot.data!,
+              Uint8List.fromList(snapshot.data!),
               width: double.infinity,
               height: 155,
               fit: BoxFit.cover,
+            );
+          }
+
+          if (snapshot.hasError) {
+            return const SizedBox(
+              height: 155,
+              child: Center(child: Text('Could not preview image')),
             );
           }
 
@@ -1444,9 +1449,7 @@ class _BatchEditorDialogState extends State<BatchEditorDialog> {
               ),
             ),
             const SizedBox(height: 18),
-
-            // THUMBNAIL PREVIEW
-            Align(
+            const Align(
               alignment: Alignment.centerLeft,
               child: Text(
                 'BATCH THUMBNAIL',
@@ -1463,7 +1466,6 @@ class _BatchEditorDialogState extends State<BatchEditorDialog> {
               child: thumbnailPreview(),
             ),
             const SizedBox(height: 10),
-
             Row(
               children: [
                 Expanded(
