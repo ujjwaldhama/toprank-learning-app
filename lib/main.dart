@@ -63,7 +63,7 @@ void message(BuildContext context, String text) {
   );
 }
 
-// OPEN RESOURCE LINK DIRECTLY
+// OPEN RESOURCE LINK
 
 Future<void> openResourceLink(
   BuildContext context,
@@ -79,6 +79,32 @@ Future<void> openResourceLink(
   }
 
   try {
+    // Telegram bot deep link: open Telegram app first.
+    if ((uri.host == 't.me' || uri.host == 'www.t.me') &&
+        uri.pathSegments.isNotEmpty) {
+      final botName = uri.pathSegments.first;
+      final startPayload = uri.queryParameters['start'];
+
+      if (startPayload != null && startPayload.isNotEmpty) {
+        final telegramUri = Uri(
+          scheme: 'tg',
+          host: 'resolve',
+          queryParameters: {
+            'domain': botName,
+            'start': startPayload,
+          },
+        );
+
+        final openedTelegram = await launchUrl(
+          telegramUri,
+          mode: LaunchMode.externalApplication,
+        );
+
+        if (openedTelegram) return;
+      }
+    }
+
+    // For other links, or if Telegram app could not open, use original URL.
     final opened = await launchUrl(
       uri,
       mode: LaunchMode.externalApplication,
@@ -1654,8 +1680,6 @@ class FolderManagerScreen extends StatelessWidget {
                           ),
                         ],
                       ),
-
-                      // UPDATED: TAP RESOURCE TO OPEN LINK DIRECTLY
                       onTap: () {
                         if (url.isNotEmpty) {
                           openResourceLink(context, url);
