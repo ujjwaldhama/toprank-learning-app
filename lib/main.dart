@@ -24,6 +24,9 @@ const String supabasePublishableKey =
 const String thumbnailFunctionUrl =
     '$supabaseUrl/functions/v1/admin-thumbnail-upload';
 
+final db = FirebaseFirestore.instance;
+final auth = FirebaseAuth.instance;
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp();
@@ -61,63 +64,6 @@ void message(BuildContext context, String text) {
   ScaffoldMessenger.of(context).showSnackBar(
     SnackBar(content: Text(text)),
   );
-}
-
-// OPEN RESOURCE LINK
-
-Future<void> openResourceLink(
-  BuildContext context,
-  String rawUrl,
-) async {
-  final uri = Uri.tryParse(rawUrl.trim());
-
-  if (uri == null ||
-      !(uri.scheme == 'https' || uri.scheme == 'http') ||
-      uri.host.isEmpty) {
-    message(context, 'This resource link is invalid.');
-    return;
-  }
-
-  try {
-    // Telegram bot deep link: open Telegram app first.
-    if ((uri.host == 't.me' || uri.host == 'www.t.me') &&
-        uri.pathSegments.isNotEmpty) {
-      final botName = uri.pathSegments.first;
-      final startPayload = uri.queryParameters['start'];
-
-      if (startPayload != null && startPayload.isNotEmpty) {
-        final telegramUri = Uri(
-          scheme: 'tg',
-          host: 'resolve',
-          queryParameters: {
-            'domain': botName,
-            'start': startPayload,
-          },
-        );
-
-        final openedTelegram = await launchUrl(
-          telegramUri,
-          mode: LaunchMode.externalApplication,
-        );
-
-        if (openedTelegram) return;
-      }
-    }
-
-    // For other links, or if Telegram app could not open, use original URL.
-    final opened = await launchUrl(
-      uri,
-      mode: LaunchMode.externalApplication,
-    );
-
-    if (!opened && context.mounted) {
-      message(context, 'Could not open this link. Check the URL.');
-    }
-  } catch (_) {
-    if (context.mounted) {
-      message(context, 'Could not open this link.');
-    }
-  }
 }
 
 InputDecoration decoration(String label, IconData icon) {
@@ -164,10 +110,7 @@ Widget primaryButton({
               width: 22,
               child: CircularProgressIndicator(strokeWidth: 2),
             )
-          : Text(
-              text,
-              style: const TextStyle(fontWeight: FontWeight.bold),
-            ),
+          : Text(text, style: const TextStyle(fontWeight: FontWeight.bold)),
     ),
   );
 }
@@ -196,6 +139,58 @@ String authError(String code) {
   }
 }
 
+Future<void> openResourceLink(BuildContext context, String rawUrl) async {
+  final uri = Uri.tryParse(rawUrl.trim());
+
+  if (uri == null ||
+      !(uri.scheme == 'https' || uri.scheme == 'http') ||
+      uri.host.isEmpty) {
+    message(context, 'This resource link is invalid.');
+    return;
+  }
+
+  try {
+    if (uri.host == 't.me' && uri.pathSegments.isNotEmpty) {
+      final botName = uri.pathSegments.first;
+      final payload = uri.queryParameters['start'];
+
+      if (payload != null && payload.isNotEmpty) {
+        final telegramUri = Uri(
+          scheme: 'tg',
+          host: 'resolve',
+          queryParameters: {'domain': botName, 'start': payload},
+        );
+
+        if (await launchUrl(
+          telegramUri,
+          mode: LaunchMode.externalApplication,
+        )) {
+          return;
+        }
+      }
+    }
+
+    final opened = await launchUrl(
+      uri,
+      mode: LaunchMode.externalApplication,
+    );
+    if (!opened && context.mounted) {
+      message(context, 'Could not open this link.');
+    }
+  } catch (_) {
+    if (context.mounted) message(context, 'Could not open this link.');
+  }
+}
+
+Widget batchPlaceholder() {
+  return Container(
+    height: 65,
+    width: 75,
+    color: lightGreen,
+    child: const Icon(Icons.school, color: green, size: 32),
+  );
+}
+
 // AUTH GATE
 
 class AuthGate extends StatelessWidget {
@@ -204,25 +199,20 @@ class AuthGate extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return StreamBuilder<User?>(
-      stream: FirebaseAuth.instance.authStateChanges(),
-      builder: (context, auth) {
-        if (auth.connectionState == ConnectionState.waiting) {
+      stream: auth.authStateChanges(),
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
           return const LoadingScreen();
         }
-
-        final user = auth.data;
+        final user = snapshot.data;
         if (user == null) return const LoginScreen();
 
         return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-          stream: FirebaseFirestore.instance
-              .collection('users')
-              .doc(user.uid)
-              .snapshots(),
+          stream: db.collection('users').doc(user.uid).snapshots(),
           builder: (context, profile) {
             if (profile.connectionState == ConnectionState.waiting) {
               return const LoadingScreen();
             }
-
             if (profile.hasError ||
                 !profile.hasData ||
                 !profile.data!.exists) {
@@ -230,11 +220,9 @@ class AuthGate extends StatelessWidget {
                 text: 'Account profile could not be verified.',
               );
             }
-
             final role = profile.data!.data()?['role'];
             if (role == 'admin') return const AdminDashboard();
             if (role == 'student') return const HomeScreen();
-
             return const ProblemScreen(text: 'Invalid account role.');
           },
         );
@@ -272,7 +260,7 @@ class ProblemScreen extends StatelessWidget {
               Text(text, textAlign: TextAlign.center),
               const SizedBox(height: 20),
               ElevatedButton(
-                onPressed: () => FirebaseAuth.instance.signOut(),
+                onPressed: () => auth.signOut(),
                 child: const Text('LOGOUT'),
               ),
             ],
@@ -310,17 +298,16 @@ class _LoginScreenState extends State<LoginScreen> {
       message(context, 'Enter email and password');
       return;
     }
-
     setState(() => loading = true);
     try {
-      await FirebaseAuth.instance.signInWithEmailAndPassword(
+      await auth.signInWithEmailAndPassword(
         email: email.text.trim(),
         password: password.text,
       );
     } on FirebaseAuthException catch (e) {
       if (mounted) message(context, authError(e.code));
     } catch (_) {
-      if (mounted) message(context, 'Login failed. Please try again.');
+      if (mounted) message(context, 'Login failed.');
     }
     if (mounted) setState(() => loading = false);
   }
@@ -361,23 +348,19 @@ class _LoginScreenState extends State<LoginScreen> {
                       .copyWith(
                     suffixIcon: IconButton(
                       onPressed: () => setState(() => hide = !hide),
-                      icon: Icon(
-                        hide ? Icons.visibility : Icons.visibility_off,
-                      ),
+                      icon: Icon(hide ? Icons.visibility : Icons.visibility_off),
                     ),
                   ),
                 ),
                 Align(
                   alignment: Alignment.centerRight,
                   child: TextButton(
-                    onPressed: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => const ForgotPasswordScreen(),
-                        ),
-                      );
-                    },
+                    onPressed: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const ForgotPasswordScreen(),
+                      ),
+                    ),
                     child: const Text('Forgot Password?'),
                   ),
                 ),
@@ -389,14 +372,12 @@ class _LoginScreenState extends State<LoginScreen> {
                 ),
                 const SizedBox(height: 15),
                 TextButton(
-                  onPressed: () {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => const SignupScreen(),
-                      ),
-                    );
-                  },
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const SignupScreen(),
+                    ),
+                  ),
                   child: const Text('Create Student Account'),
                 ),
               ],
@@ -452,33 +433,24 @@ class _SignupScreenState extends State<SignupScreen> {
 
     setState(() => loading = true);
     try {
-      final credential =
-          await FirebaseAuth.instance.createUserWithEmailAndPassword(
+      final credential = await auth.createUserWithEmailAndPassword(
         email: email.text.trim(),
         password: password.text,
       );
-
       final user = credential.user!;
       await user.updateDisplayName(name.text.trim());
-
-      await FirebaseFirestore.instance
-          .collection('users')
-          .doc(user.uid)
-          .set({
+      await db.collection('users').doc(user.uid).set({
         'uid': user.uid,
         'name': name.text.trim(),
         'email': email.text.trim(),
         'role': 'student',
         'createdAt': FieldValue.serverTimestamp(),
       });
-
       if (mounted) message(context, 'Account created successfully');
     } on FirebaseAuthException catch (e) {
       if (mounted) message(context, authError(e.code));
     } catch (_) {
-      if (mounted) {
-        message(context, 'Account created, but profile setup failed.');
-      }
+      if (mounted) message(context, 'Account profile setup failed.');
     }
     if (mounted) setState(() => loading = false);
   }
@@ -552,10 +524,8 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
     }
     setState(() => loading = true);
     try {
-      await FirebaseAuth.instance.sendPasswordResetEmail(
-        email: email.text.trim(),
-      );
-      if (mounted) message(context, 'Reset email sent. Check your inbox.');
+      await auth.sendPasswordResetEmail(email: email.text.trim());
+      if (mounted) message(context, 'Reset email sent.');
     } on FirebaseAuthException catch (e) {
       if (mounted) message(context, authError(e.code));
     } catch (_) {
@@ -633,17 +603,14 @@ class AdminDashboard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final user = FirebaseAuth.instance.currentUser;
-
+    final user = auth.currentUser;
     return Scaffold(
       appBar: AppBar(
-        title: const Text(
-          'TOPRANK ADMIN',
-          style: TextStyle(fontWeight: FontWeight.w900),
-        ),
+        title: const Text('TOPRANK ADMIN',
+            style: TextStyle(fontWeight: FontWeight.w900)),
         actions: [
           IconButton(
-            onPressed: () => FirebaseAuth.instance.signOut(),
+            onPressed: () => auth.signOut(),
             icon: const Icon(Icons.logout),
           ),
         ],
@@ -660,19 +627,10 @@ class AdminDashboard extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Icon(
-                  Icons.admin_panel_settings,
-                  color: green,
-                  size: 42,
-                ),
+                const Icon(Icons.admin_panel_settings, color: green, size: 42),
                 const SizedBox(height: 12),
-                const Text(
-                  'OWNER ADMIN',
-                  style: TextStyle(
-                    color: green,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
+                const Text('OWNER ADMIN',
+                    style: TextStyle(color: green, fontWeight: FontWeight.bold)),
                 const SizedBox(height: 8),
                 Text(
                   'Welcome ${user?.displayName?.isNotEmpty == true ? user!.displayName! : 'Admin'}!',
@@ -682,53 +640,60 @@ class AdminDashboard extends StatelessWidget {
                     color: dark,
                   ),
                 ),
-                Text(
-                  user?.email ?? '',
-                  style: const TextStyle(color: secondaryText),
-                ),
+                Text(user?.email ?? '',
+                    style: const TextStyle(color: secondaryText)),
               ],
             ),
           ),
           const SizedBox(height: 25),
-          const Text(
-            'ADMIN PANEL',
-            style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold),
-          ),
+          const Text('ADMIN PANEL',
+              style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold)),
           const SizedBox(height: 12),
           AdminTile(
             icon: Icons.school,
             title: 'Manage Batches',
             subtitle: 'Create, edit and delete batches',
-            onTap: () => Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (_) => const ManageBatchesScreen(),
-              ),
-            ),
+            onTap: () => Navigator.push(context,
+                MaterialPageRoute(builder: (_) => const ManageBatchesScreen())),
           ),
           AdminTile(
             icon: Icons.folder,
             title: 'Manage Folders & Content',
-            subtitle: 'Open a batch to manage its folders and resources',
-            onTap: () => Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (_) => const ChooseBatchScreen(),
-              ),
-            ),
+            subtitle: 'Manage folders and resources',
+            onTap: () => Navigator.push(context,
+                MaterialPageRoute(builder: (_) => const ChooseBatchScreen())),
+          ),
+          AdminTile(
+            icon: Icons.payments,
+            title: 'Pending Payments',
+            subtitle: 'Verify payments and approve subscriptions',
+            onTap: () => Navigator.push(context,
+                MaterialPageRoute(builder: (_) => const AdminPaymentsScreen())),
+          ),
+          AdminTile(
+            icon: Icons.card_giftcard,
+            title: 'Give Subscription',
+            subtitle: 'Manually assign a batch to a student',
+            onTap: () => Navigator.push(context,
+                MaterialPageRoute(builder: (_) => const GiveSubscriptionScreen())),
+          ),
+          AdminTile(
+            icon: Icons.account_balance_wallet,
+            title: 'Payment Settings',
+            subtitle: 'Set the parent UPI ID for payments',
+            onTap: () => Navigator.push(context,
+                MaterialPageRoute(builder: (_) => const PaymentSettingsScreen())),
           ),
           AdminTile(
             icon: Icons.people,
             title: 'Manage Students',
-            subtitle: 'Student management will be connected next',
-            onTap: () => message(
-              context,
-              'Student management is coming in the next update.',
-            ),
+            subtitle: 'View registered students',
+            onTap: () => Navigator.push(context,
+                MaterialPageRoute(builder: (_) => const ManageStudentsScreen())),
           ),
           const SizedBox(height: 20),
           OutlinedButton.icon(
-            onPressed: () => FirebaseAuth.instance.signOut(),
+            onPressed: () => auth.signOut(),
             icon: const Icon(Icons.logout),
             label: const Text('LOGOUT'),
           ),
@@ -768,12 +733,91 @@ class AdminTile extends StatelessWidget {
           backgroundColor: lightGreen,
           child: Icon(icon, color: green),
         ),
-        title: Text(
-          title,
-          style: const TextStyle(fontWeight: FontWeight.bold, color: dark),
-        ),
+        title: Text(title,
+            style: const TextStyle(fontWeight: FontWeight.bold, color: dark)),
         subtitle: Text(subtitle),
         trailing: const Icon(Icons.chevron_right, color: green),
+      ),
+    );
+  }
+}
+
+// PAYMENT SETTINGS
+
+class PaymentSettingsScreen extends StatefulWidget {
+  const PaymentSettingsScreen({super.key});
+
+  @override
+  State<PaymentSettingsScreen> createState() => _PaymentSettingsScreenState();
+}
+
+class _PaymentSettingsScreenState extends State<PaymentSettingsScreen> {
+  final upi = TextEditingController();
+  bool loading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    db.collection('appSettings').doc('payment').get().then((doc) {
+      if (mounted && doc.exists) {
+        upi.text = doc.data()?['upiId']?.toString() ?? '';
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    upi.dispose();
+    super.dispose();
+  }
+
+  Future<void> save() async {
+    final value = upi.text.trim();
+    if (!value.contains('@') || value.length < 5) {
+      message(context, 'Enter a valid UPI ID');
+      return;
+    }
+    setState(() => loading = true);
+    try {
+      await db.collection('appSettings').doc('payment').set({
+        'upiId': value,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+      if (mounted) message(context, 'UPI ID saved');
+    } catch (_) {
+      if (mounted) message(context, 'Could not save UPI ID');
+    }
+    if (mounted) setState(() => loading = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Payment Settings')),
+      body: ListView(
+        padding: const EdgeInsets.all(20),
+        children: [
+          const Text(
+            'Parent PhonePe UPI ID',
+            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            'Enter the UPI ID where students should make their payment. Use an account managed by your parent or guardian.',
+            style: TextStyle(color: secondaryText),
+          ),
+          const SizedBox(height: 20),
+          TextField(
+            controller: upi,
+            decoration: decoration('UPI ID', Icons.account_balance_wallet),
+          ),
+          const SizedBox(height: 20),
+          primaryButton(
+            text: 'SAVE UPI ID',
+            loading: loading,
+            onPressed: save,
+          ),
+        ],
       ),
     );
   }
@@ -785,27 +829,17 @@ class ManageBatchesScreen extends StatelessWidget {
   const ManageBatchesScreen({super.key});
 
   CollectionReference<Map<String, dynamic>> get batches =>
-      FirebaseFirestore.instance.collection('batches');
+      db.collection('batches');
 
-  Future<void> edit(
-    BuildContext context, {
-    String? id,
-    Map<String, dynamic>? data,
-  }) async {
+  Future<void> edit(BuildContext context,
+      {String? id, Map<String, dynamic>? data}) async {
     await showDialog(
       context: context,
-      builder: (_) => BatchEditorDialog(
-        documentId: id,
-        existing: data,
-      ),
+      builder: (_) => BatchEditorDialog(documentId: id, existing: data),
     );
   }
 
-  Future<void> delete(
-    BuildContext context,
-    String id,
-    String name,
-  ) async {
+  Future<void> delete(BuildContext context, String id, String name) async {
     final yes = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -823,7 +857,6 @@ class ManageBatchesScreen extends StatelessWidget {
         ],
       ),
     );
-
     if (yes != true) return;
     try {
       await batches.doc(id).delete();
@@ -853,12 +886,10 @@ class ManageBatchesScreen extends StatelessWidget {
           if (!snapshot.hasData) {
             return const Center(child: CircularProgressIndicator());
           }
-
           final docs = snapshot.data!.docs;
           if (docs.isEmpty) {
             return const Center(child: Text('No batches created yet.'));
           }
-
           return ListView(
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 90),
             children: [
@@ -869,14 +900,9 @@ class ManageBatchesScreen extends StatelessWidget {
                 final name = data['name']?.toString() ?? 'Untitled';
                 final image = data['thumbnailUrl']?.toString() ?? '';
                 final active = data['isActive'] == true;
-
                 return Card(
                   elevation: 0,
                   margin: const EdgeInsets.only(bottom: 12),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
-                    side: const BorderSide(color: Color(0xFFE5EADF)),
-                  ),
                   child: Column(
                     children: [
                       ListTile(
@@ -901,47 +927,29 @@ class ManageBatchesScreen extends StatelessWidget {
                                   height: 62,
                                   width: 68,
                                   fit: BoxFit.cover,
-                                  errorBuilder: (_, __, ___) =>
-                                      batchPlaceholder(),
+                                  errorBuilder: (_, __, ___) => batchPlaceholder(),
                                 ),
                         ),
-                        title: Text(
-                          name,
-                          style: const TextStyle(
-                            color: dark,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
+                        title: Text(name,
+                            style: const TextStyle(
+                                color: dark, fontWeight: FontWeight.bold)),
                         subtitle: Text(
-                          '${active ? 'Active' : 'Inactive'} • ₹${data['price'] ?? 0}',
-                        ),
-                        trailing: const Icon(
-                          Icons.folder_open,
-                          color: green,
-                        ),
+                            '${active ? 'Active' : 'Inactive'} • ₹${data['price'] ?? 0}'),
+                        trailing: const Icon(Icons.folder_open, color: green),
                       ),
                       const Divider(height: 1),
                       Row(
                         children: [
                           TextButton.icon(
-                            onPressed: () => edit(
-                              context,
-                              id: doc.id,
-                              data: data,
-                            ),
+                            onPressed: () => edit(context, id: doc.id, data: data),
                             icon: const Icon(Icons.edit_outlined),
                             label: const Text('EDIT'),
                           ),
                           TextButton.icon(
                             onPressed: () => delete(context, doc.id, name),
-                            icon: const Icon(
-                              Icons.delete_outline,
-                              color: Colors.red,
-                            ),
-                            label: const Text(
-                              'DELETE',
-                              style: TextStyle(color: Colors.red),
-                            ),
+                            icon: const Icon(Icons.delete_outline, color: Colors.red),
+                            label: const Text('DELETE',
+                                style: TextStyle(color: Colors.red)),
                           ),
                           const Spacer(),
                           TextButton(
@@ -972,16 +980,7 @@ class ManageBatchesScreen extends StatelessWidget {
   }
 }
 
-Widget batchPlaceholder() {
-  return Container(
-    height: 65,
-    width: 75,
-    color: lightGreen,
-    child: const Icon(Icons.school, color: green, size: 32),
-  );
-}
-
-// BATCH EDITOR AND THUMBNAIL UPLOAD
+// BATCH EDITOR
 
 class BatchEditorDialog extends StatefulWidget {
   final String? documentId;
@@ -997,7 +996,6 @@ class _BatchEditorDialogState extends State<BatchEditorDialog> {
   late final TextEditingController name;
   late final TextEditingController description;
   late final TextEditingController price;
-
   XFile? image;
   String? imageUrl;
   bool removeImage = false;
@@ -1035,13 +1033,11 @@ class _BatchEditorDialogState extends State<BatchEditorDialog> {
         maxHeight: 1200,
       );
       if (picked == null) return;
-
       final bytes = await picked.readAsBytes();
       if (bytes.length > 2 * 1024 * 1024) {
         if (mounted) message(context, 'Image must be under 2 MB');
         return;
       }
-
       final file = picked.name.toLowerCase();
       if (!(file.endsWith('.jpg') ||
           file.endsWith('.jpeg') ||
@@ -1050,7 +1046,6 @@ class _BatchEditorDialogState extends State<BatchEditorDialog> {
         if (mounted) message(context, 'Choose JPG, PNG or WEBP');
         return;
       }
-
       if (mounted) {
         setState(() {
           image = picked;
@@ -1072,20 +1067,16 @@ class _BatchEditorDialogState extends State<BatchEditorDialog> {
   Future<String> uploadImage() async {
     final picked = image;
     if (picked == null) throw Exception('No image selected');
-
-    final user = FirebaseAuth.instance.currentUser;
+    final user = auth.currentUser;
     if (user == null) throw Exception('Please login again');
-
     final bytes = await picked.readAsBytes();
     if (bytes.length > 2 * 1024 * 1024) {
       throw Exception('Image must be under 2 MB');
     }
-
     final token = await user.getIdToken(true);
     if (token == null || token.isEmpty) {
       throw Exception('Could not verify login');
     }
-
     final response = await http.post(
       Uri.parse(thumbnailFunctionUrl),
       headers: {
@@ -1098,7 +1089,6 @@ class _BatchEditorDialogState extends State<BatchEditorDialog> {
         'mimeType': mime(picked.name),
       }),
     );
-
     if (response.statusCode != 200) {
       var error = 'Thumbnail upload failed';
       try {
@@ -1106,7 +1096,6 @@ class _BatchEditorDialogState extends State<BatchEditorDialog> {
       } catch (_) {}
       throw Exception(error);
     }
-
     final result = jsonDecode(response.body);
     final url = result['imageUrl']?.toString();
     if (url == null || url.isEmpty) {
@@ -1118,7 +1107,6 @@ class _BatchEditorDialogState extends State<BatchEditorDialog> {
   Future<void> save() async {
     final batchName = name.text.trim();
     final cost = num.tryParse(price.text.trim());
-
     if (batchName.isEmpty) {
       message(context, 'Enter batch name');
       return;
@@ -1127,13 +1115,11 @@ class _BatchEditorDialogState extends State<BatchEditorDialog> {
       message(context, 'Enter a valid price');
       return;
     }
-
     setState(() => saving = true);
     try {
       var url = imageUrl;
       if (image != null) url = await uploadImage();
       if (removeImage) url = null;
-
       final data = <String, dynamic>{
         'name': batchName,
         'description': description.text.trim(),
@@ -1142,16 +1128,13 @@ class _BatchEditorDialogState extends State<BatchEditorDialog> {
         'thumbnailUrl': url,
         'updatedAt': FieldValue.serverTimestamp(),
       };
-
-      final ref = FirebaseFirestore.instance.collection('batches');
-
+      final ref = db.collection('batches');
       if (editing) {
         await ref.doc(widget.documentId).update(data);
       } else {
         data['createdAt'] = FieldValue.serverTimestamp();
         await ref.add(data);
       }
-
       if (!mounted) return;
       Navigator.pop(context);
       message(context, editing ? 'Batch updated' : 'Batch created');
@@ -1169,12 +1152,8 @@ class _BatchEditorDialogState extends State<BatchEditorDialog> {
         future: image!.readAsBytes(),
         builder: (context, snapshot) {
           if (snapshot.hasData) {
-            return Image.memory(
-              snapshot.data!,
-              height: 150,
-              width: double.infinity,
-              fit: BoxFit.cover,
-            );
+            return Image.memory(snapshot.data!,
+                height: 150, width: double.infinity, fit: BoxFit.cover);
           }
           return const SizedBox(
             height: 150,
@@ -1183,7 +1162,6 @@ class _BatchEditorDialogState extends State<BatchEditorDialog> {
         },
       );
     }
-
     if (!removeImage && imageUrl != null && imageUrl!.isNotEmpty) {
       return Image.network(
         imageUrl!,
@@ -1193,7 +1171,6 @@ class _BatchEditorDialogState extends State<BatchEditorDialog> {
         errorBuilder: (_, __, ___) => batchPlaceholder(),
       );
     }
-
     return Container(
       height: 150,
       color: lightGreen,
@@ -1211,10 +1188,8 @@ class _BatchEditorDialogState extends State<BatchEditorDialog> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            TextField(
-              controller: name,
-              decoration: decoration('Batch Name', Icons.school),
-            ),
+            TextField(controller: name,
+                decoration: decoration('Batch Name', Icons.school)),
             const SizedBox(height: 12),
             TextField(
               controller: description,
@@ -1230,10 +1205,8 @@ class _BatchEditorDialogState extends State<BatchEditorDialog> {
             const SizedBox(height: 16),
             const Align(
               alignment: Alignment.centerLeft,
-              child: Text(
-                'BATCH THUMBNAIL',
-                style: TextStyle(fontWeight: FontWeight.bold),
-              ),
+              child: Text('BATCH THUMBNAIL',
+                  style: TextStyle(fontWeight: FontWeight.bold)),
             ),
             const SizedBox(height: 8),
             ClipRRect(
@@ -1260,10 +1233,8 @@ class _BatchEditorDialogState extends State<BatchEditorDialog> {
                 ),
               ],
             ),
-            const Text(
-              'JPG, PNG or WEBP • Maximum 2 MB',
-              style: TextStyle(fontSize: 11, color: secondaryText),
-            ),
+            const Text('JPG, PNG or WEBP • Maximum 2 MB',
+                style: TextStyle(fontSize: 11, color: secondaryText)),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('Batch Active'),
@@ -1282,15 +1253,12 @@ class _BatchEditorDialogState extends State<BatchEditorDialog> {
         ElevatedButton(
           onPressed: saving ? null : save,
           style: ElevatedButton.styleFrom(
-            backgroundColor: lime,
-            foregroundColor: dark,
-          ),
+              backgroundColor: lime, foregroundColor: dark),
           child: saving
               ? const SizedBox(
                   height: 18,
                   width: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
+                  child: CircularProgressIndicator(strokeWidth: 2))
               : Text(editing ? 'SAVE CHANGES' : 'CREATE'),
         ),
       ],
@@ -1298,7 +1266,7 @@ class _BatchEditorDialogState extends State<BatchEditorDialog> {
   }
 }
 
-// CHOOSE A BATCH FOR CONTENT MANAGEMENT
+// CHOOSE BATCH
 
 class ChooseBatchScreen extends StatelessWidget {
   const ChooseBatchScreen({super.key});
@@ -1308,7 +1276,7 @@ class ChooseBatchScreen extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(title: const Text('Choose Batch')),
       body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-        stream: FirebaseFirestore.instance.collection('batches').snapshots(),
+        stream: db.collection('batches').snapshots(),
         builder: (context, snapshot) {
           if (snapshot.hasError) {
             return const Center(child: Text('Could not load batches.'));
@@ -1316,18 +1284,15 @@ class ChooseBatchScreen extends StatelessWidget {
           if (!snapshot.hasData) {
             return const Center(child: CircularProgressIndicator());
           }
-
           final docs = snapshot.data!.docs;
           if (docs.isEmpty) {
             return const Center(child: Text('Create a batch first.'));
           }
-
           return ListView(
             padding: const EdgeInsets.all(16),
             children: docs.map((doc) {
               final data = doc.data();
               final name = data['name']?.toString() ?? 'Untitled Batch';
-
               return Card(
                 elevation: 0,
                 margin: const EdgeInsets.only(bottom: 12),
@@ -1336,10 +1301,8 @@ class ChooseBatchScreen extends StatelessWidget {
                     backgroundColor: lightGreen,
                     child: Icon(Icons.school, color: green),
                   ),
-                  title: Text(
-                    name,
-                    style: const TextStyle(fontWeight: FontWeight.bold),
-                  ),
+                  title: Text(name,
+                      style: const TextStyle(fontWeight: FontWeight.bold)),
                   subtitle: const Text('Manage folders and resources'),
                   trailing: const Icon(Icons.chevron_right, color: green),
                   onTap: () => Navigator.push(
@@ -1380,17 +1343,10 @@ class FolderManagerScreen extends StatelessWidget {
   });
 
   CollectionReference<Map<String, dynamic>> get items =>
-      FirebaseFirestore.instance
-          .collection('batches')
-          .doc(batchId)
-          .collection('items');
+      db.collection('batches').doc(batchId).collection('items');
 
-  Future<void> openEditor(
-    BuildContext context, {
-    String? id,
-    Map<String, dynamic>? data,
-    String? forcedType,
-  }) async {
+  Future<void> openEditor(BuildContext context,
+      {String? id, Map<String, dynamic>? data, String? forcedType}) async {
     await showDialog(
       context: context,
       builder: (_) => ItemEditorDialog(
@@ -1404,10 +1360,7 @@ class FolderManagerScreen extends StatelessWidget {
   }
 
   Future<void> deleteItem(
-    BuildContext context,
-    String id,
-    String itemName,
-  ) async {
+      BuildContext context, String id, String itemName) async {
     final yes = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -1415,9 +1368,8 @@ class FolderManagerScreen extends StatelessWidget {
         content: Text('Delete "$itemName"?'),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('CANCEL'),
-          ),
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('CANCEL')),
           TextButton(
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('DELETE', style: TextStyle(color: Colors.red)),
@@ -1425,9 +1377,7 @@ class FolderManagerScreen extends StatelessWidget {
         ],
       ),
     );
-
     if (yes != true) return;
-
     try {
       await items.doc(id).delete();
       if (context.mounted) message(context, 'Deleted successfully');
@@ -1440,8 +1390,7 @@ class FolderManagerScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
-      ),
+          title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis)),
       floatingActionButton: FloatingActionButton.extended(
         backgroundColor: lime,
         foregroundColor: dark,
@@ -1482,17 +1431,14 @@ class FolderManagerScreen extends StatelessWidget {
             return const Center(
               child: Padding(
                 padding: EdgeInsets.all(25),
-                child: Text(
-                  'Could not load content. Check Firestore Rules.',
-                  textAlign: TextAlign.center,
-                ),
+                child: Text('Could not load content. Check Firestore Rules.',
+                    textAlign: TextAlign.center),
               ),
             );
           }
           if (!snapshot.hasData) {
             return const Center(child: CircularProgressIndicator());
           }
-
           final docs = snapshot.data!.docs;
           if (docs.isEmpty) {
             return const Center(
@@ -1503,14 +1449,11 @@ class FolderManagerScreen extends StatelessWidget {
                   children: [
                     Icon(Icons.folder_open, size: 60, color: green),
                     SizedBox(height: 12),
-                    Text(
-                      'This folder is empty',
-                      style: TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 18,
-                        color: dark,
-                      ),
-                    ),
+                    Text('This folder is empty',
+                        style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 18,
+                            color: dark)),
                     SizedBox(height: 6),
                     Text(
                       'Tap ADD NEW to create a folder or add a resource.',
@@ -1531,59 +1474,36 @@ class FolderManagerScreen extends StatelessWidget {
           return ListView(
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 90),
             children: [
-              Text(
-                '${folders.length} folder(s) • ${resources.length} resource(s)',
-                style: const TextStyle(color: secondaryText),
-              ),
+              Text('${folders.length} folder(s) • ${resources.length} resource(s)',
+                  style: const TextStyle(color: secondaryText)),
               const SizedBox(height: 12),
               if (folders.isNotEmpty) ...[
-                const Text(
-                  'FOLDERS',
-                  style: TextStyle(
-                    color: dark,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
+                const Text('FOLDERS',
+                    style: TextStyle(color: dark, fontWeight: FontWeight.bold)),
                 const SizedBox(height: 8),
                 ...folders.map((doc) {
                   final data = doc.data();
                   final name = data['title']?.toString() ?? 'Untitled Folder';
-
                   return Card(
                     elevation: 0,
                     margin: const EdgeInsets.only(bottom: 9),
                     child: ListTile(
-                      leading: const Icon(
-                        Icons.folder_rounded,
-                        color: green,
-                        size: 30,
-                      ),
-                      title: Text(
-                        name,
-                        style: const TextStyle(fontWeight: FontWeight.w600),
-                      ),
+                      leading: const Icon(Icons.folder_rounded,
+                          color: green, size: 30),
+                      title: Text(name,
+                          style: const TextStyle(fontWeight: FontWeight.w600)),
                       trailing: PopupMenuButton<String>(
                         onSelected: (value) {
                           if (value == 'edit') {
-                            openEditor(
-                              context,
-                              id: doc.id,
-                              data: data,
-                              forcedType: 'folder',
-                            );
+                            openEditor(context,
+                                id: doc.id, data: data, forcedType: 'folder');
                           } else if (value == 'delete') {
                             deleteItem(context, doc.id, name);
                           }
                         },
                         itemBuilder: (_) => const [
-                          PopupMenuItem(
-                            value: 'edit',
-                            child: Text('Edit'),
-                          ),
-                          PopupMenuItem(
-                            value: 'delete',
-                            child: Text('Delete'),
-                          ),
+                          PopupMenuItem(value: 'edit', child: Text('Edit')),
+                          PopupMenuItem(value: 'delete', child: Text('Delete')),
                         ],
                       ),
                       onTap: () => Navigator.push(
@@ -1603,13 +1523,8 @@ class FolderManagerScreen extends StatelessWidget {
               ],
               if (resources.isNotEmpty) ...[
                 const SizedBox(height: 18),
-                const Text(
-                  'STUDY RESOURCES',
-                  style: TextStyle(
-                    color: dark,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
+                const Text('STUDY RESOURCES',
+                    style: TextStyle(color: dark, fontWeight: FontWeight.bold)),
                 const SizedBox(height: 8),
                 ...resources.map((doc) {
                   final data = doc.data();
@@ -1617,7 +1532,6 @@ class FolderManagerScreen extends StatelessWidget {
                   final category = data['category']?.toString() ?? 'Other';
                   final url = data['url']?.toString() ?? '';
                   final thumb = data['thumbnailUrl']?.toString() ?? '';
-
                   return Card(
                     elevation: 0,
                     margin: const EdgeInsets.only(bottom: 10),
@@ -1639,25 +1553,17 @@ class FolderManagerScreen extends StatelessWidget {
                                 height: 45,
                                 fit: BoxFit.cover,
                                 errorBuilder: (_, __, ___) => const Icon(
-                                  Icons.insert_drive_file,
-                                  color: green,
-                                ),
+                                    Icons.insert_drive_file, color: green),
                               ),
                       ),
-                      title: Text(
-                        name,
-                        style: const TextStyle(fontWeight: FontWeight.w600),
-                      ),
+                      title: Text(name,
+                          style: const TextStyle(fontWeight: FontWeight.w600)),
                       subtitle: Text(category),
                       trailing: PopupMenuButton<String>(
                         onSelected: (value) {
                           if (value == 'edit') {
-                            openEditor(
-                              context,
-                              id: doc.id,
-                              data: data,
-                              forcedType: 'resource',
-                            );
+                            openEditor(context,
+                                id: doc.id, data: data, forcedType: 'resource');
                           } else if (value == 'delete') {
                             deleteItem(context, doc.id, name);
                           } else if (value == 'copy') {
@@ -1666,18 +1572,9 @@ class FolderManagerScreen extends StatelessWidget {
                           }
                         },
                         itemBuilder: (_) => const [
-                          PopupMenuItem(
-                            value: 'copy',
-                            child: Text('Copy Link'),
-                          ),
-                          PopupMenuItem(
-                            value: 'edit',
-                            child: Text('Edit'),
-                          ),
-                          PopupMenuItem(
-                            value: 'delete',
-                            child: Text('Delete'),
-                          ),
+                          PopupMenuItem(value: 'copy', child: Text('Copy Link')),
+                          PopupMenuItem(value: 'edit', child: Text('Edit')),
+                          PopupMenuItem(value: 'delete', child: Text('Delete')),
                         ],
                       ),
                       onTap: () {
@@ -1699,7 +1596,7 @@ class FolderManagerScreen extends StatelessWidget {
   }
 }
 
-// ADD / EDIT FOLDER OR RESOURCE
+// ITEM EDITOR
 
 class ItemEditorDialog extends StatefulWidget {
   final String batchId;
@@ -1727,7 +1624,6 @@ class _ItemEditorDialogState extends State<ItemEditorDialog> {
   late final TextEditingController url;
   late String type;
   late String category;
-
   XFile? selectedImage;
   String? oldImageUrl;
   bool removeImage = false;
@@ -1736,15 +1632,7 @@ class _ItemEditorDialogState extends State<ItemEditorDialog> {
   bool get editing => widget.itemId != null;
 
   final categories = const [
-    'Video',
-    'Notes',
-    'PDF',
-    'Document',
-    'Website',
-    'Test',
-    'Image',
-    'Audio',
-    'Other',
+    'Video', 'Notes', 'PDF', 'Document', 'Website', 'Test', 'Image', 'Audio', 'Other'
   ];
 
   @override
@@ -1777,13 +1665,11 @@ class _ItemEditorDialogState extends State<ItemEditorDialog> {
         maxHeight: 1200,
       );
       if (picked == null) return;
-
       final bytes = await picked.readAsBytes();
       if (bytes.length > 2 * 1024 * 1024) {
         if (mounted) message(context, 'Image must be under 2 MB');
         return;
       }
-
       final lower = picked.name.toLowerCase();
       if (!(lower.endsWith('.jpg') ||
           lower.endsWith('.jpeg') ||
@@ -1792,7 +1678,6 @@ class _ItemEditorDialogState extends State<ItemEditorDialog> {
         if (mounted) message(context, 'Choose JPG, PNG or WEBP');
         return;
       }
-
       if (mounted) {
         setState(() {
           selectedImage = picked;
@@ -1814,16 +1699,13 @@ class _ItemEditorDialogState extends State<ItemEditorDialog> {
   Future<String> uploadImage() async {
     final picked = selectedImage;
     if (picked == null) throw Exception('No image selected');
-
-    final user = FirebaseAuth.instance.currentUser;
+    final user = auth.currentUser;
     if (user == null) throw Exception('Please login again');
-
     final bytes = await picked.readAsBytes();
     final token = await user.getIdToken(true);
     if (token == null || token.isEmpty) {
       throw Exception('Could not verify login');
     }
-
     final response = await http.post(
       Uri.parse(thumbnailFunctionUrl),
       headers: {
@@ -1836,7 +1718,6 @@ class _ItemEditorDialogState extends State<ItemEditorDialog> {
         'mimeType': mimeType(picked.name),
       }),
     );
-
     if (response.statusCode != 200) {
       var error = 'Image upload failed';
       try {
@@ -1844,7 +1725,6 @@ class _ItemEditorDialogState extends State<ItemEditorDialog> {
       } catch (_) {}
       throw Exception(error);
     }
-
     final result = jsonDecode(response.body);
     final resultUrl = result['imageUrl']?.toString();
     if (resultUrl == null || resultUrl.isEmpty) {
@@ -1859,7 +1739,6 @@ class _ItemEditorDialogState extends State<ItemEditorDialog> {
       message(context, 'Enter a title');
       return;
     }
-
     if (type == 'resource') {
       final parsed = Uri.tryParse(url.text.trim());
       if (url.text.trim().isEmpty ||
@@ -1870,13 +1749,11 @@ class _ItemEditorDialogState extends State<ItemEditorDialog> {
         return;
       }
     }
-
     setState(() => saving = true);
     try {
       var thumbnail = oldImageUrl;
       if (selectedImage != null) thumbnail = await uploadImage();
       if (removeImage) thumbnail = null;
-
       final data = <String, dynamic>{
         'type': type,
         'title': itemTitle,
@@ -1885,7 +1762,6 @@ class _ItemEditorDialogState extends State<ItemEditorDialog> {
         'thumbnailUrl': thumbnail,
         'updatedAt': FieldValue.serverTimestamp(),
       };
-
       if (type == 'resource') {
         data['url'] = url.text.trim();
         data['category'] = category;
@@ -1893,19 +1769,16 @@ class _ItemEditorDialogState extends State<ItemEditorDialog> {
         data['url'] = '';
         data['category'] = 'Folder';
       }
-
-      final collection = FirebaseFirestore.instance
+      final collection = db
           .collection('batches')
           .doc(widget.batchId)
           .collection('items');
-
       if (editing) {
         await collection.doc(widget.itemId).update(data);
       } else {
         data['createdAt'] = FieldValue.serverTimestamp();
         await collection.add(data);
       }
-
       if (!mounted) return;
       Navigator.pop(context);
       message(context, editing ? 'Updated successfully' : 'Created successfully');
@@ -1923,21 +1796,14 @@ class _ItemEditorDialogState extends State<ItemEditorDialog> {
         future: selectedImage!.readAsBytes(),
         builder: (context, snapshot) {
           if (snapshot.hasData) {
-            return Image.memory(
-              snapshot.data!,
-              height: 130,
-              width: double.infinity,
-              fit: BoxFit.cover,
-            );
+            return Image.memory(snapshot.data!,
+                height: 130, width: double.infinity, fit: BoxFit.cover);
           }
           return const SizedBox(
-            height: 130,
-            child: Center(child: CircularProgressIndicator()),
-          );
+              height: 130, child: Center(child: CircularProgressIndicator()));
         },
       );
     }
-
     if (!removeImage && oldImageUrl != null && oldImageUrl!.isNotEmpty) {
       return Image.network(
         oldImageUrl!,
@@ -1947,32 +1813,22 @@ class _ItemEditorDialogState extends State<ItemEditorDialog> {
         errorBuilder: (_, __, ___) => placeholder(),
       );
     }
-
-    return Container(
-      height: 130,
-      color: lightGreen,
-      child: const Center(
-        child: Icon(Icons.add_photo_alternate, color: green, size: 40),
-      ),
-    );
+    return placeholder();
   }
 
-  Widget placeholder() {
-    return Container(
-      height: 130,
-      color: lightGreen,
-      child: const Icon(Icons.image, color: green, size: 40),
-    );
-  }
+  Widget placeholder() => Container(
+        height: 130,
+        color: lightGreen,
+        child: const Center(
+            child: Icon(Icons.add_photo_alternate, color: green, size: 40)),
+      );
 
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: Text(
-        editing
-            ? (type == 'folder' ? 'Edit Folder' : 'Edit Resource')
-            : (type == 'folder' ? 'Create Folder' : 'Add Resource'),
-      ),
+      title: Text(editing
+          ? (type == 'folder' ? 'Edit Folder' : 'Edit Resource')
+          : (type == 'folder' ? 'Create Folder' : 'Add Resource')),
       content: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -1980,9 +1836,8 @@ class _ItemEditorDialogState extends State<ItemEditorDialog> {
             TextField(
               controller: title,
               decoration: decoration(
-                type == 'folder' ? 'Folder Name' : 'Resource Title',
-                type == 'folder' ? Icons.folder : Icons.title,
-              ),
+                  type == 'folder' ? 'Folder Name' : 'Resource Title',
+                  type == 'folder' ? Icons.folder : Icons.title),
             ),
             const SizedBox(height: 12),
             if (type == 'resource') ...[
@@ -1990,9 +1845,7 @@ class _ItemEditorDialogState extends State<ItemEditorDialog> {
                 value: category,
                 decoration: decoration('Category', Icons.category),
                 items: categories
-                    .map(
-                      (c) => DropdownMenuItem(value: c, child: Text(c)),
-                    )
+                    .map((c) => DropdownMenuItem(value: c, child: Text(c)))
                     .toList(),
                 onChanged: saving
                     ? null
@@ -2017,10 +1870,8 @@ class _ItemEditorDialogState extends State<ItemEditorDialog> {
             if (type == 'resource') ...[
               const Align(
                 alignment: Alignment.centerLeft,
-                child: Text(
-                  'OPTIONAL THUMBNAIL',
-                  style: TextStyle(fontWeight: FontWeight.bold),
-                ),
+                child: Text('OPTIONAL THUMBNAIL',
+                    style: TextStyle(fontWeight: FontWeight.bold)),
               ),
               const SizedBox(height: 8),
               ClipRRect(
@@ -2043,38 +1894,29 @@ class _ItemEditorDialogState extends State<ItemEditorDialog> {
                               selectedImage = null;
                               removeImage = true;
                             }),
-                    icon: const Icon(
-                      Icons.delete_outline,
-                      color: Colors.red,
-                    ),
+                    icon: const Icon(Icons.delete_outline, color: Colors.red),
                   ),
                 ],
               ),
-              const Text(
-                'JPG, PNG or WEBP • Maximum 2 MB',
-                style: TextStyle(fontSize: 11, color: secondaryText),
-              ),
+              const Text('JPG, PNG or WEBP • Maximum 2 MB',
+                  style: TextStyle(fontSize: 11, color: secondaryText)),
             ],
           ],
         ),
       ),
       actions: [
         TextButton(
-          onPressed: saving ? null : () => Navigator.pop(context),
-          child: const Text('CANCEL'),
-        ),
+            onPressed: saving ? null : () => Navigator.pop(context),
+            child: const Text('CANCEL')),
         ElevatedButton(
           onPressed: saving ? null : save,
           style: ElevatedButton.styleFrom(
-            backgroundColor: lime,
-            foregroundColor: dark,
-          ),
+              backgroundColor: lime, foregroundColor: dark),
           child: saving
               ? const SizedBox(
                   height: 18,
                   width: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
+                  child: CircularProgressIndicator(strokeWidth: 2))
               : Text(editing ? 'SAVE' : 'CREATE'),
         ),
       ],
@@ -2082,107 +1924,844 @@ class _ItemEditorDialogState extends State<ItemEditorDialog> {
   }
 }
 
-// STUDENT HOME
+// STUDENT HOME + NAVIGATION
 
-class HomeScreen extends StatelessWidget {
+class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    final user = FirebaseAuth.instance.currentUser;
+  State<HomeScreen> createState() => _HomeScreenState();
+}
 
+class _HomeScreenState extends State<HomeScreen> {
+  int index = 0;
+
+  final pages = const [
+    StudentWelcomeScreen(),
+    ExploreBatchesScreen(),
+    MyBatchesScreen(),
+    MyPaymentRequestsScreen(),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text(
-          'TOPRANK',
-          style: TextStyle(fontWeight: FontWeight.w900, letterSpacing: 2),
-        ),
+        title: const Text('TOPRANK',
+            style: TextStyle(fontWeight: FontWeight.w900, letterSpacing: 2)),
         actions: [
           IconButton(
-            onPressed: () => Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => const ProfileScreen()),
-            ),
+            onPressed: () => Navigator.push(context,
+                MaterialPageRoute(builder: (_) => const ProfileScreen())),
             icon: const Icon(Icons.person_outline),
           ),
         ],
       ),
-      body: ListView(
-        padding: const EdgeInsets.all(20),
-        children: [
-          Container(
-            padding: const EdgeInsets.all(22),
-            decoration: BoxDecoration(
-              color: lightGreen,
-              borderRadius: BorderRadius.circular(20),
+      body: pages[index],
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: index,
+        onDestinationSelected: (value) => setState(() => index = value),
+        destinations: const [
+          NavigationDestination(icon: Icon(Icons.home), label: 'Home'),
+          NavigationDestination(icon: Icon(Icons.explore), label: 'Explore'),
+          NavigationDestination(icon: Icon(Icons.menu_book), label: 'My Batches'),
+          NavigationDestination(icon: Icon(Icons.receipt_long), label: 'Payments'),
+        ],
+      ),
+    );
+  }
+}
+
+class StudentWelcomeScreen extends StatelessWidget {
+  const StudentWelcomeScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final user = auth.currentUser;
+    return ListView(
+      padding: const EdgeInsets.all(20),
+      children: [
+        Container(
+          padding: const EdgeInsets.all(22),
+          decoration: BoxDecoration(
+            color: lightGreen,
+            borderRadius: BorderRadius.circular(20),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('HELLO, STUDENT 👋',
+                  style: TextStyle(color: green, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 10),
+              Text(
+                'Welcome ${user?.displayName?.split(' ').first ?? 'Student'}!',
+                style: const TextStyle(
+                    fontSize: 24, fontWeight: FontWeight.bold, color: dark),
+              ),
+              const SizedBox(height: 8),
+              const Text('Your learning journey starts here.',
+                  style: TextStyle(color: secondaryText)),
+            ],
+          ),
+        ),
+        const SizedBox(height: 25),
+        const Text('START LEARNING',
+            style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold)),
+        const SizedBox(height: 10),
+        const Text(
+          'Explore available batches and request access after making payment.',
+          style: TextStyle(color: secondaryText),
+        ),
+        const SizedBox(height: 18),
+        const Icon(Icons.menu_book_outlined, size: 65, color: green),
+      ],
+    );
+  }
+}
+
+// EXPLORE BATCHES
+
+class ExploreBatchesScreen extends StatelessWidget {
+  const ExploreBatchesScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      stream: db.collection('batches').where('isActive', isEqualTo: true).snapshots(),
+      builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return const Center(child: Text('Could not load batches.'));
+        }
+        if (!snapshot.hasData) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        final docs = snapshot.data!.docs;
+        if (docs.isEmpty) {
+          return const Center(child: Text('No batches available right now.'));
+        }
+        return ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            const Text('EXPLORE BATCHES',
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 12),
+            ...docs.map((doc) {
+              final data = doc.data();
+              return BatchCard(
+                batchId: doc.id,
+                data: data,
+                showPurchase: true,
+              );
+            }),
+          ],
+        );
+      },
+    );
+  }
+}
+
+// MY BATCHES
+
+class MyBatchesScreen extends StatelessWidget {
+  const MyBatchesScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final uid = auth.currentUser!.uid;
+    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      stream: db.collection('users').doc(uid).collection('batchAccess').snapshots(),
+      builder: (context, accessSnapshot) {
+        if (accessSnapshot.hasError) {
+          return const Center(child: Text('Could not load your batches.'));
+        }
+        if (!accessSnapshot.hasData) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        final accessDocs = accessSnapshot.data!.docs;
+        if (accessDocs.isEmpty) {
+          return const Center(
+            child: Padding(
+              padding: EdgeInsets.all(25),
+              child: Text('You have no active subscriptions yet.',
+                  textAlign: TextAlign.center),
             ),
+          );
+        }
+        return ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            const Text('MY BATCHES',
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 12),
+            ...accessDocs.map((access) {
+              return FutureBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+                future: db.collection('batches').doc(access.id).get(),
+                builder: (context, batchSnapshot) {
+                  if (!batchSnapshot.hasData || !batchSnapshot.data!.exists) {
+                    return const SizedBox.shrink();
+                  }
+                  final data = batchSnapshot.data!.data()!;
+                  return BatchCard(
+                    batchId: access.id,
+                    data: data,
+                    showPurchase: false,
+                  );
+                },
+              );
+            }),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class BatchCard extends StatelessWidget {
+  final String batchId;
+  final Map<String, dynamic> data;
+  final bool showPurchase;
+
+  const BatchCard({
+    super.key,
+    required this.batchId,
+    required this.data,
+    required this.showPurchase,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final name = data['name']?.toString() ?? 'Batch';
+    final description = data['description']?.toString() ?? '';
+    final image = data['thumbnailUrl']?.toString() ?? '';
+    final price = data['price'] ?? 0;
+
+    return Card(
+      elevation: 0,
+      margin: const EdgeInsets.only(bottom: 14),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: const BorderSide(color: Color(0xFFE5EADF)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ClipRRect(
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+            child: image.isEmpty
+                ? Container(
+                    height: 140,
+                    color: lightGreen,
+                    child: const Icon(Icons.school, color: green, size: 55),
+                  )
+                : Image.network(
+                    image,
+                    height: 140,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, __, ___) => batchPlaceholder(),
+                  ),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(15),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
-                  'HELLO, STUDENT 👋',
-                  style: TextStyle(
-                    color: green,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
+                Text(name,
+                    style: const TextStyle(
+                        fontSize: 18, fontWeight: FontWeight.bold, color: dark)),
+                if (description.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Text(description,
+                      style: const TextStyle(color: secondaryText)),
+                ],
                 const SizedBox(height: 10),
-                Text(
-                  'Welcome ${user?.displayName?.split(' ').first ?? 'Student'}!',
-                  style: const TextStyle(
-                    fontSize: 24,
-                    fontWeight: FontWeight.bold,
-                    color: dark,
+                Text('₹$price',
+                    style: const TextStyle(
+                        color: green, fontSize: 20, fontWeight: FontWeight.bold)),
+                const SizedBox(height: 12),
+                primaryButton(
+                  text: showPurchase ? 'VIEW & PURCHASE' : 'OPEN BATCH',
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => showPurchase
+                          ? PurchaseBatchScreen(batchId: batchId, data: data)
+                          : StudentBatchContentScreen(
+                              batchId: batchId, batchName: name),
+                    ),
                   ),
-                ),
-                const SizedBox(height: 8),
-                const Text(
-                  'Your learning journey starts here.',
-                  style: TextStyle(color: secondaryText),
                 ),
               ],
             ),
           ),
-          const SizedBox(height: 25),
-          const Text(
-            'MY LEARNING',
-            style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold),
-          ),
-          const SizedBox(height: 10),
-          const Text(
-            'Your purchased or assigned batches will appear here after the access system is connected.',
-            style: TextStyle(color: secondaryText),
-          ),
-          const SizedBox(height: 20),
-          const Icon(Icons.menu_book_outlined, size: 65, color: green),
         ],
       ),
-      bottomNavigationBar: BottomNavigationBar(
-        currentIndex: 0,
-        selectedItemColor: green,
-        unselectedItemColor: secondaryText,
-        items: const [
-          BottomNavigationBarItem(
-            icon: Icon(Icons.home),
-            label: 'Home',
+    );
+  }
+}
+
+// PURCHASE BATCH
+
+class PurchaseBatchScreen extends StatefulWidget {
+  final String batchId;
+  final Map<String, dynamic> data;
+
+  const PurchaseBatchScreen({
+    super.key,
+    required this.batchId,
+    required this.data,
+  });
+
+  @override
+  State<PurchaseBatchScreen> createState() => _PurchaseBatchScreenState();
+}
+
+class _PurchaseBatchScreenState extends State<PurchaseBatchScreen> {
+  final holder = TextEditingController();
+  bool loading = false;
+
+  @override
+  void dispose() {
+    holder.dispose();
+    super.dispose();
+  }
+
+  Future<void> pay() async {
+    final user = auth.currentUser;
+    if (user == null) return;
+    final holderName = holder.text.trim();
+    if (holderName.isEmpty) {
+      message(context, 'Enter UPI account holder name');
+      return;
+    }
+
+    setState(() => loading = true);
+    try {
+      final batch = widget.data;
+      final batchName = batch['name']?.toString() ?? 'Batch';
+      final existing = await db
+          .collection('paymentRequests')
+          .where('uid', isEqualTo: user.uid)
+          .where('batchId', isEqualTo: widget.batchId)
+          .where('status', isEqualTo: 'pending')
+          .get();
+
+      if (existing.docs.isNotEmpty) {
+        if (mounted) message(context, 'You already have a pending request.');
+        setState(() => loading = false);
+        return;
+      }
+
+      await db.collection('paymentRequests').add({
+        'uid': user.uid,
+        'studentName': user.displayName ?? 'Student',
+        'studentEmail': user.email ?? '',
+        'batchId': widget.batchId,
+        'batchName': batchName,
+        'price': batch['price'],
+        'upiHolderName': holderName,
+        'status': 'pending',
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+
+      if (mounted) {
+        message(context, 'Payment request submitted. Await admin verification.');
+        Navigator.pop(context);
+      }
+    } catch (e) {
+      if (mounted) {
+        message(context, 'Request failed: ${e.toString()}');
+      }
+    }
+    if (mounted) setState(() => loading = false);
+  }
+
+  Future<void> openUpi() async {
+    try {
+      final setting = await db.collection('appSettings').doc('payment').get();
+      final upi = setting.data()?['upiId']?.toString() ?? '';
+      if (upi.isEmpty) {
+        if (mounted) message(context, 'Payment UPI ID is not configured yet.');
+        return;
+      }
+      final price = widget.data['price'].toString();
+      final name = widget.data['name']?.toString() ?? 'TOPRANK';
+      final uri = Uri(
+        scheme: 'upi',
+        host: 'pay',
+        queryParameters: {
+          'pa': upi,
+          'pn': 'TOPRANK',
+          'am': price,
+          'cu': 'INR',
+          'tn': 'TOPRANK $name',
+        },
+      );
+      final opened = await launchUrl(
+        uri,
+        mode: LaunchMode.externalApplication,
+      );
+      if (!opened && mounted) message(context, 'Could not open UPI app.');
+    } catch (_) {
+      if (mounted) message(context, 'Could not open payment app.');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final name = widget.data['name']?.toString() ?? 'Batch';
+    final price = widget.data['price'] ?? 0;
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Purchase Batch')),
+      body: ListView(
+        padding: const EdgeInsets.all(20),
+        children: [
+          Text(name,
+              style: const TextStyle(fontSize: 23, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          Text('Amount: ₹$price',
+              style: const TextStyle(
+                  color: green, fontSize: 22, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 20),
+          const Text(
+            '1. Tap the button below and complete the UPI payment.\n'
+            '2. Return to TOPRANK.\n'
+            '3. Enter the UPI account holder name and submit the request.',
+            style: TextStyle(color: secondaryText, height: 1.6),
           ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.menu_book),
-            label: 'My Batches',
+          const SizedBox(height: 18),
+          primaryButton(text: 'PAY WITH UPI', onPressed: openUpi),
+          const SizedBox(height: 25),
+          TextField(
+            controller: holder,
+            decoration: decoration('UPI Account Holder Name', Icons.person),
           ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.person_outline),
-            label: 'Profile',
+          const SizedBox(height: 8),
+          const Text(
+            'Submitting this form does not verify payment. Admin will check the actual payment in PhonePe.',
+            style: TextStyle(color: secondaryText, fontSize: 12),
+          ),
+          const SizedBox(height: 18),
+          primaryButton(
+            text: 'PAYMENT DONE',
+            loading: loading,
+            onPressed: pay,
           ),
         ],
-        onTap: (index) {
-          if (index == 2) {
-            Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => const ProfileScreen()),
-            );
+      ),
+    );
+  }
+}
+
+// STUDENT PAYMENT REQUESTS
+
+class MyPaymentRequestsScreen extends StatelessWidget {
+  const MyPaymentRequestsScreen({super.key});
+
+  Color statusColor(String status) {
+    if (status == 'approved') return green;
+    if (status == 'fake_payment') return Colors.red;
+    return Colors.orange;
+  }
+
+  String statusText(String status) {
+    if (status == 'approved') return 'APPROVED';
+    if (status == 'fake_payment') return 'FAKE PAYMENT';
+    return 'PENDING';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final uid = auth.currentUser!.uid;
+    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      stream: db.collection('paymentRequests')
+          .where('uid', isEqualTo: uid)
+          .snapshots(),
+      builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return const Center(child: Text('Could not load payment requests.'));
+        }
+        if (!snapshot.hasData) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        final docs = snapshot.data!.docs;
+        docs.sort((a, b) {
+          final at = a.data()['createdAt'] as Timestamp?;
+          final bt = b.data()['createdAt'] as Timestamp?;
+          return (bt?.millisecondsSinceEpoch ?? 0)
+              .compareTo(at?.millisecondsSinceEpoch ?? 0);
+        });
+        if (docs.isEmpty) {
+          return const Center(child: Text('No payment requests yet.'));
+        }
+        return ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            const Text('MY PAYMENT REQUESTS',
+                style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 12),
+            ...docs.map((doc) {
+              final data = doc.data();
+              final status = data['status']?.toString() ?? 'pending';
+              return Card(
+                elevation: 0,
+                margin: const EdgeInsets.only(bottom: 12),
+                child: ListTile(
+                  title: Text(data['batchName']?.toString() ?? 'Batch',
+                      style: const TextStyle(fontWeight: FontWeight.bold)),
+                  subtitle: Text(
+                    '₹${data['price'] ?? 0}\n${data['upiHolderName'] ?? ''}',
+                  ),
+                  isThreeLine: true,
+                  trailing: Text(
+                    statusText(status),
+                    style: TextStyle(
+                      color: statusColor(status),
+                      fontWeight: FontWeight.bold,
+                      fontSize: 11,
+                    ),
+                  ),
+                ),
+              );
+            }),
+          ],
+        );
+      },
+    );
+  }
+}
+
+// ADMIN PENDING PAYMENTS
+
+class AdminPaymentsScreen extends StatelessWidget {
+  const AdminPaymentsScreen({super.key});
+
+  Future<void> approve(BuildContext context, String requestId,
+      Map<String, dynamic> data) async {
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Approve Payment?'),
+        content: const Text(
+          'Only approve after confirming the actual payment in the parent PhonePe account.',
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('CANCEL')),
+          ElevatedButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('APPROVE')),
+        ],
+      ),
+    );
+    if (yes != true) return;
+
+    try {
+      final uid = data['uid'].toString();
+      final batchId = data['batchId'].toString();
+      final batchAccess = db.collection('users').doc(uid)
+          .collection('batchAccess').doc(batchId);
+      final requestRef = db.collection('paymentRequests').doc(requestId);
+
+      final batch = db.batch();
+      batch.set(batchAccess, {
+        'batchId': batchId,
+        'batchName': data['batchName'],
+        'grantedAt': FieldValue.serverTimestamp(),
+        'source': 'payment',
+      });
+      batch.update(requestRef, {
+        'status': 'approved',
+        'reviewedAt': FieldValue.serverTimestamp(),
+      });
+      await batch.commit();
+
+      if (context.mounted) message(context, 'Payment approved. Batch access granted.');
+    } catch (e) {
+      if (context.mounted) message(context, 'Approval failed: $e');
+    }
+  }
+
+  Future<void> markFake(BuildContext context, String requestId) async {
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Mark Fake Payment?'),
+        content: const Text('Student will see Fake Payment status.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('CANCEL')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('MARK FAKE',
+                style: TextStyle(color: Colors.red)),
+          ),
+        ],
+      ),
+    );
+    if (yes != true) return;
+    try {
+      await db.collection('paymentRequests').doc(requestId).update({
+        'status': 'fake_payment',
+        'reviewedAt': FieldValue.serverTimestamp(),
+      });
+      if (context.mounted) message(context, 'Marked as fake payment');
+    } catch (_) {
+      if (context.mounted) message(context, 'Could not update request');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Pending Payments')),
+      body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+        stream: db.collection('paymentRequests')
+            .where('status', isEqualTo: 'pending')
+            .snapshots(),
+        builder: (context, snapshot) {
+          if (snapshot.hasError) {
+            return const Center(child: Text('Could not load requests.'));
           }
+          if (!snapshot.hasData) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          final docs = snapshot.data!.docs;
+          if (docs.isEmpty) {
+            return const Center(child: Text('No pending payments.'));
+          }
+          return ListView(
+            padding: const EdgeInsets.all(16),
+            children: docs.map((doc) {
+              final data = doc.data();
+              return Card(
+                elevation: 0,
+                margin: const EdgeInsets.only(bottom: 14),
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(data['studentName']?.toString() ?? 'Student',
+                          style: const TextStyle(
+                              fontSize: 17, fontWeight: FontWeight.bold)),
+                      Text(data['studentEmail']?.toString() ?? ''),
+                      const Divider(height: 22),
+                      Text('Batch: ${data['batchName'] ?? ''}'),
+                      Text('Amount: ₹${data['price'] ?? 0}'),
+                      Text('UPI holder: ${data['upiHolderName'] ?? ''}'),
+                      const SizedBox(height: 12),
+                      const Text(
+                        'Verify the received amount and transaction in PhonePe. The holder name alone is not proof.',
+                        style: TextStyle(
+                            color: secondaryText, fontSize: 12),
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: ElevatedButton(
+                              onPressed: () => approve(context, doc.id, data),
+                              style: ElevatedButton.styleFrom(
+                                  backgroundColor: lime, foregroundColor: dark),
+                              child: const Text('APPROVE'),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: OutlinedButton(
+                              onPressed: () => markFake(context, doc.id),
+                              child: const Text('FAKE PAYMENT',
+                                  style: TextStyle(color: Colors.red)),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }).toList(),
+          );
         },
+      ),
+    );
+  }
+}
+
+// ADMIN GIVE SUBSCRIPTION
+
+class GiveSubscriptionScreen extends StatefulWidget {
+  const GiveSubscriptionScreen({super.key});
+
+  @override
+  State<GiveSubscriptionScreen> createState() => _GiveSubscriptionScreenState();
+}
+
+class _GiveSubscriptionScreenState extends State<GiveSubscriptionScreen> {
+  String? selectedUser;
+  String? selectedBatch;
+  bool loading = false;
+
+  Future<void> give() async {
+    if (selectedUser == null || selectedBatch == null) {
+      message(context, 'Select student and batch');
+      return;
+    }
+    setState(() => loading = true);
+    try {
+      final batchDoc = await db.collection('batches').doc(selectedBatch).get();
+      if (!batchDoc.exists) throw Exception('Batch not found');
+      final batchName = batchDoc.data()?['name'] ?? 'Batch';
+      await db.collection('users').doc(selectedUser)
+          .collection('batchAccess').doc(selectedBatch).set({
+        'batchId': selectedBatch,
+        'batchName': batchName,
+        'grantedAt': FieldValue.serverTimestamp(),
+        'source': 'admin_manual',
+      });
+      if (mounted) message(context, 'Subscription granted successfully');
+    } catch (e) {
+      if (mounted) message(context, 'Could not grant subscription: $e');
+    }
+    if (mounted) setState(() => loading = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Give Subscription')),
+      body: ListView(
+        padding: const EdgeInsets.all(20),
+        children: [
+          const Text('SELECT STUDENT',
+              style: TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+            stream: db.collection('users').where('role', isEqualTo: 'student').snapshots(),
+            builder: (context, snapshot) {
+              if (!snapshot.hasData) {
+                return const LinearProgressIndicator();
+              }
+              final docs = snapshot.data!.docs;
+              return DropdownButtonFormField<String>(
+                value: selectedUser,
+                decoration: decoration('Choose Student', Icons.person),
+                items: docs.map((doc) {
+                  final data = doc.data();
+                  final label =
+                      '${data['name'] ?? 'Student'} (${data['email'] ?? ''})';
+                  return DropdownMenuItem(
+                    value: doc.id,
+                    child: Text(label, overflow: TextOverflow.ellipsis),
+                  );
+                }).toList(),
+                onChanged: (value) => setState(() => selectedUser = value),
+              );
+            },
+          ),
+          const SizedBox(height: 22),
+          const Text('SELECT BATCH',
+              style: TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+            stream: db.collection('batches').snapshots(),
+            builder: (context, snapshot) {
+              if (!snapshot.hasData) {
+                return const LinearProgressIndicator();
+              }
+              final docs = snapshot.data!.docs;
+              return DropdownButtonFormField<String>(
+                value: selectedBatch,
+                decoration: decoration('Choose Batch', Icons.school),
+                items: docs.map((doc) => DropdownMenuItem(
+                  value: doc.id,
+                  child: Text(doc.data()['name']?.toString() ?? 'Batch'),
+                )).toList(),
+                onChanged: (value) => setState(() => selectedBatch = value),
+              );
+            },
+          ),
+          const SizedBox(height: 25),
+          primaryButton(
+            text: 'GIVE SUBSCRIPTION',
+            loading: loading,
+            onPressed: give,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// MANAGE STUDENTS
+
+class ManageStudentsScreen extends StatelessWidget {
+  const ManageStudentsScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Manage Students')),
+      body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+        stream: db.collection('users').where('role', isEqualTo: 'student').snapshots(),
+        builder: (context, snapshot) {
+          if (snapshot.hasError) {
+            return const Center(child: Text('Could not load students.'));
+          }
+          if (!snapshot.hasData) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          final docs = snapshot.data!.docs;
+          if (docs.isEmpty) {
+            return const Center(child: Text('No students registered.'));
+          }
+          return ListView.builder(
+            padding: const EdgeInsets.all(12),
+            itemCount: docs.length,
+            itemBuilder: (context, index) {
+              final data = docs[index].data();
+              return Card(
+                child: ListTile(
+                  leading: const CircleAvatar(
+                    backgroundColor: lightGreen,
+                    child: Icon(Icons.person, color: green),
+                  ),
+                  title: Text(data['name']?.toString() ?? 'Student'),
+                  subtitle: Text(data['email']?.toString() ?? ''),
+                ),
+              );
+            },
+          );
+        },
+      ),
+    );
+  }
+}
+
+// STUDENT BATCH CONTENT
+
+class StudentBatchContentScreen extends StatelessWidget {
+  final String batchId;
+  final String batchName;
+
+  const StudentBatchContentScreen({
+    super.key,
+    required this.batchId,
+    required this.batchName,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(batchName)),
+      body: FolderManagerScreen(
+        batchId: batchId,
+        batchName: batchName,
+        parentId: '',
+        title: batchName,
       ),
     );
   }
@@ -2195,8 +2774,7 @@ class ProfileScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final user = FirebaseAuth.instance.currentUser;
-
+    final user = auth.currentUser;
     return Scaffold(
       appBar: AppBar(title: const Text('My Profile')),
       body: Padding(
@@ -2209,21 +2787,16 @@ class ProfileScreen extends StatelessWidget {
               child: Icon(Icons.person, size: 48, color: green),
             ),
             const SizedBox(height: 16),
-            Text(
-              user?.displayName ?? 'Student',
-              style: const TextStyle(
-                fontSize: 22,
-                fontWeight: FontWeight.bold,
-                color: dark,
-              ),
-            ),
+            Text(user?.displayName ?? 'Student',
+                style: const TextStyle(
+                    fontSize: 22, fontWeight: FontWeight.bold, color: dark)),
             const SizedBox(height: 6),
             Text(user?.email ?? ''),
             const SizedBox(height: 25),
             SizedBox(
               width: double.infinity,
               child: OutlinedButton.icon(
-                onPressed: () => FirebaseAuth.instance.signOut(),
+                onPressed: () => auth.signOut(),
                 icon: const Icon(Icons.logout),
                 label: const Text('LOGOUT'),
               ),
