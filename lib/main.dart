@@ -9,6 +9,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:http/http.dart' as http;
+import 'package:url_launcher/url_launcher.dart';
 
 const Color lime = Color(0xFFA3E635);
 const Color dark = Color(0xFF172015);
@@ -60,6 +61,37 @@ void message(BuildContext context, String text) {
   ScaffoldMessenger.of(context).showSnackBar(
     SnackBar(content: Text(text)),
   );
+}
+
+// OPEN RESOURCE LINK DIRECTLY
+
+Future<void> openResourceLink(
+  BuildContext context,
+  String rawUrl,
+) async {
+  final uri = Uri.tryParse(rawUrl.trim());
+
+  if (uri == null ||
+      !(uri.scheme == 'https' || uri.scheme == 'http') ||
+      uri.host.isEmpty) {
+    message(context, 'This resource link is invalid.');
+    return;
+  }
+
+  try {
+    final opened = await launchUrl(
+      uri,
+      mode: LaunchMode.externalApplication,
+    );
+
+    if (!opened && context.mounted) {
+      message(context, 'Could not open this link. Check the URL.');
+    }
+  } catch (_) {
+    if (context.mounted) {
+      message(context, 'Could not open this link.');
+    }
+  }
 }
 
 InputDecoration decoration(String label, IconData icon) {
@@ -1306,10 +1338,6 @@ class ChooseBatchScreen extends StatelessWidget {
 }
 
 // FOLDER MANAGER
-// Every folder and resource is stored in:
-// batches/{batchId}/items/{itemId}
-// parentId '' means the batch root.
-// A folder's ID becomes parentId for its children.
 
 class FolderManagerScreen extends StatelessWidget {
   final String batchId;
@@ -1626,31 +1654,13 @@ class FolderManagerScreen extends StatelessWidget {
                           ),
                         ],
                       ),
+
+                      // UPDATED: TAP RESOURCE TO OPEN LINK DIRECTLY
                       onTap: () {
                         if (url.isNotEmpty) {
-                          showDialog(
-                            context: context,
-                            builder: (ctx) => AlertDialog(
-                              title: Text(name),
-                              content: SelectableText(url),
-                              actions: [
-                                TextButton(
-                                  onPressed: () {
-                                    Clipboard.setData(
-                                      ClipboardData(text: url),
-                                    );
-                                    Navigator.pop(ctx);
-                                    message(context, 'Link copied');
-                                  },
-                                  child: const Text('COPY LINK'),
-                                ),
-                                TextButton(
-                                  onPressed: () => Navigator.pop(ctx),
-                                  child: const Text('CLOSE'),
-                                ),
-                              ],
-                            ),
-                          );
+                          openResourceLink(context, url);
+                        } else {
+                          message(context, 'Resource link is missing.');
                         }
                       },
                     ),
@@ -2048,8 +2058,7 @@ class _ItemEditorDialogState extends State<ItemEditorDialog> {
   }
 }
 
-// STUDENT HOME - actual access-controlled batch listing will be connected
-// after the purchase/access-grant system is added.
+// STUDENT HOME
 
 class HomeScreen extends StatelessWidget {
   const HomeScreen({super.key});
