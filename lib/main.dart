@@ -1,8 +1,12 @@
 
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:http/http.dart' as http;
 
 const Color lime = Color(0xFFA3E635);
 const Color dark = Color(0xFF172015);
@@ -10,6 +14,16 @@ const Color background = Colors.white;
 const Color lightGreen = Color(0xFFF7FEE7);
 const Color secondaryText = Color(0xFF687364);
 const Color green = Color(0xFF65A30D);
+
+// SUPABASE CONFIGURATION
+const String supabaseUrl =
+    'https://vjldulmsdzmgszdknmhj.supabase.co';
+
+const String supabasePublishableKey =
+    'sb_publishable_XSgH-Sqa-uLDItvnzDYNzQ_4ecK8lZB';
+
+const String thumbnailFunctionUrl =
+    '$supabaseUrl/functions/v1/admin-thumbnail-upload';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -701,7 +715,7 @@ class AdminDashboard extends StatelessWidget {
           ),
           const SizedBox(height: 20),
           const Text(
-            'Manage Batches is now connected to Firestore.',
+            'Manage Batches is connected to Firestore.',
             textAlign: TextAlign.center,
             style: TextStyle(color: secondaryText),
           ),
@@ -935,6 +949,8 @@ class ManageBatchesScreen extends StatelessWidget {
                     data['description']?.toString() ?? '';
                 final price = data['price'];
                 final active = data['isActive'] == true;
+                final thumbnailUrl =
+                    data['thumbnailUrl']?.toString() ?? '';
 
                 return Card(
                   color: Colors.white,
@@ -951,17 +967,18 @@ class ManageBatchesScreen extends StatelessWidget {
                       children: [
                         Row(
                           children: [
-                            Container(
-                              height: 46,
-                              width: 46,
-                              decoration: BoxDecoration(
-                                color: lightGreen,
-                                borderRadius: BorderRadius.circular(13),
-                              ),
-                              child: const Icon(
-                                Icons.school_rounded,
-                                color: green,
-                              ),
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(12),
+                              child: thumbnailUrl.isNotEmpty
+                                  ? Image.network(
+                                      thumbnailUrl,
+                                      height: 65,
+                                      width: 75,
+                                      fit: BoxFit.cover,
+                                      errorBuilder: (_, __, ___) =>
+                                          batchPlaceholder(),
+                                    )
+                                  : batchPlaceholder(),
                             ),
                             const SizedBox(width: 12),
                             Expanded(
@@ -1062,7 +1079,20 @@ class ManageBatchesScreen extends StatelessWidget {
   }
 }
 
-// ADD / EDIT BATCH DIALOG
+Widget batchPlaceholder() {
+  return Container(
+    height: 65,
+    width: 75,
+    color: lightGreen,
+    child: const Icon(
+      Icons.school_rounded,
+      color: green,
+      size: 32,
+    ),
+  );
+}
+
+// ADD / EDIT BATCH DIALOG WITH GALLERY THUMBNAIL
 
 class BatchEditorDialog extends StatefulWidget {
   final String? documentId;
@@ -1083,6 +1113,10 @@ class _BatchEditorDialogState extends State<BatchEditorDialog> {
   late final TextEditingController descriptionController;
   late final TextEditingController priceController;
 
+  XFile? selectedImage;
+  String? existingImageUrl;
+  bool removeThumbnail = false;
+
   bool isActive = true;
   bool saving = false;
 
@@ -1091,17 +1125,22 @@ class _BatchEditorDialogState extends State<BatchEditorDialog> {
   @override
   void initState() {
     super.initState();
+
     final data = widget.existing ?? {};
 
     nameController = TextEditingController(
       text: data['name']?.toString() ?? '',
     );
+
     descriptionController = TextEditingController(
       text: data['description']?.toString() ?? '',
     );
+
     priceController = TextEditingController(
       text: data['price']?.toString() ?? '',
     );
+
+    existingImageUrl = data['thumbnailUrl']?.toString();
     isActive = data['isActive'] != false;
   }
 
@@ -1111,6 +1150,186 @@ class _BatchEditorDialogState extends State<BatchEditorDialog> {
     descriptionController.dispose();
     priceController.dispose();
     super.dispose();
+  }
+
+  Future<void> pickThumbnail() async {
+    try {
+      final picker = ImagePicker();
+
+      final image = await picker.pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 80,
+        maxWidth: 1200,
+        maxHeight: 1200,
+      );
+
+      if (image == null) return;
+
+      final bytes = await image.readAsBytes();
+
+      if (bytes.length > 2 * 1024 * 1024) {
+        if (mounted) {
+          showMessage(context, 'Image must be smaller than 2 MB');
+        }
+        return;
+      }
+
+      final extension = image.name.toLowerCase();
+
+      if (!(extension.endsWith('.jpg') ||
+          extension.endsWith('.jpeg') ||
+          extension.endsWith('.png') ||
+          extension.endsWith('.webp'))) {
+        if (mounted) {
+          showMessage(
+            context,
+            'Please select a JPG, PNG or WEBP image',
+          );
+        }
+        return;
+      }
+
+      if (!mounted) return;
+
+      setState(() {
+        selectedImage = image;
+        removeThumbnail = false;
+      });
+    } catch (_) {
+      if (mounted) {
+        showMessage(context, 'Could not open gallery');
+      }
+    }
+  }
+
+  String getMimeType(String fileName) {
+    final lower = fileName.toLowerCase();
+
+    if (lower.endsWith('.png')) return 'image/png';
+    if (lower.endsWith('.webp')) return 'image/webp';
+
+    return 'image/jpeg';
+  }
+
+  Future<String> uploadThumbnail() async {
+    final image = selectedImage;
+
+    if (image == null) {
+      throw Exception('No image selected');
+    }
+
+    final user = FirebaseAuth.instance.currentUser;
+
+    if (user == null) {
+      throw Exception('Please login again');
+    }
+
+    final bytes = await image.readAsBytes();
+
+    if (bytes.length > 2 * 1024 * 1024) {
+      throw Exception('Image must be smaller than 2 MB');
+    }
+
+    final token = await user.getIdToken(true);
+
+    if (token == null || token.isEmpty) {
+      throw Exception('Could not verify your login');
+    }
+
+    final mimeType = getMimeType(image.name);
+
+    final response = await http.post(
+      Uri.parse(thumbnailFunctionUrl),
+      headers: {
+        'Authorization': 'Bearer $token',
+        'apikey': supabasePublishableKey,
+        'Content-Type': 'application/json',
+      },
+      body: jsonEncode({
+        'imageBase64': base64Encode(bytes),
+        'mimeType': mimeType,
+      }),
+    );
+
+    if (response.statusCode != 200) {
+      String errorMessage = 'Thumbnail upload failed';
+
+      try {
+        final result = jsonDecode(response.body);
+        errorMessage = result['error']?.toString() ?? errorMessage;
+      } catch (_) {}
+
+      throw Exception(errorMessage);
+    }
+
+    final result = jsonDecode(response.body);
+
+    final url = result['imageUrl']?.toString();
+
+    if (url == null || url.isEmpty) {
+      throw Exception('Upload completed but image URL is missing');
+    }
+
+    return url;
+  }
+
+  Widget thumbnailPreview() {
+    if (selectedImage != null) {
+      return FutureBuilder<List<int>>(
+        future: selectedImage!.readAsBytes(),
+        builder: (context, snapshot) {
+          if (snapshot.hasData) {
+            return Image.memory(
+              snapshot.data!,
+              width: double.infinity,
+              height: 155,
+              fit: BoxFit.cover,
+            );
+          }
+
+          return const SizedBox(
+            height: 155,
+            child: Center(child: CircularProgressIndicator()),
+          );
+        },
+      );
+    }
+
+    if (!removeThumbnail &&
+        existingImageUrl != null &&
+        existingImageUrl!.isNotEmpty) {
+      return Image.network(
+        existingImageUrl!,
+        width: double.infinity,
+        height: 155,
+        fit: BoxFit.cover,
+        errorBuilder: (_, __, ___) => batchPlaceholder(),
+      );
+    }
+
+    return Container(
+      height: 155,
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: lightGreen,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: const Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(
+            Icons.add_photo_alternate_outlined,
+            size: 42,
+            color: green,
+          ),
+          SizedBox(height: 8),
+          Text(
+            'No thumbnail selected',
+            style: TextStyle(color: secondaryText),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> saveBatch() async {
@@ -1132,11 +1351,22 @@ class _BatchEditorDialogState extends State<BatchEditorDialog> {
     setState(() => saving = true);
 
     try {
+      String? thumbnailUrl = existingImageUrl;
+
+      if (selectedImage != null) {
+        thumbnailUrl = await uploadThumbnail();
+      }
+
+      if (removeThumbnail) {
+        thumbnailUrl = null;
+      }
+
       final data = <String, dynamic>{
         'name': name,
         'description': description,
         'price': price,
         'isActive': isActive,
+        'thumbnailUrl': thumbnailUrl,
         'updatedAt': FieldValue.serverTimestamp(),
       };
 
@@ -1147,22 +1377,34 @@ class _BatchEditorDialogState extends State<BatchEditorDialog> {
             .update(data);
       } else {
         data['createdAt'] = FieldValue.serverTimestamp();
-        await FirebaseFirestore.instance.collection('batches').add(data);
+
+        await FirebaseFirestore.instance
+            .collection('batches')
+            .add(data);
       }
 
       if (!mounted) return;
+
       Navigator.pop(context);
+
       showMessage(
         context,
-        isEditing ? 'Batch updated successfully' : 'Batch created successfully',
+        isEditing
+            ? 'Batch updated successfully'
+            : 'Batch created successfully',
       );
-    } catch (_) {
+    } catch (e) {
       if (mounted) {
-        showMessage(context, 'Could not save batch. Please try again.');
+        showMessage(
+          context,
+          e.toString().replaceFirst('Exception: ', ''),
+        );
       }
     }
 
-    if (mounted) setState(() => saving = false);
+    if (mounted) {
+      setState(() => saving = false);
+    }
   }
 
   @override
@@ -1201,6 +1443,62 @@ class _BatchEditorDialogState extends State<BatchEditorDialog> {
                 Icons.currency_rupee,
               ),
             ),
+            const SizedBox(height: 18),
+
+            // THUMBNAIL PREVIEW
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                'BATCH THUMBNAIL',
+                style: TextStyle(
+                  color: dark,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 13,
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(14),
+              child: thumbnailPreview(),
+            ),
+            const SizedBox(height: 10),
+
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: saving ? null : pickThumbnail,
+                    icon: const Icon(Icons.photo_library_outlined),
+                    label: const Text('GALLERY'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                IconButton(
+                  tooltip: 'Remove thumbnail',
+                  onPressed: saving
+                      ? null
+                      : () {
+                          setState(() {
+                            selectedImage = null;
+                            removeThumbnail = true;
+                          });
+                        },
+                  icon: const Icon(
+                    Icons.delete_outline,
+                    color: Colors.red,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'JPG, PNG or WEBP • Maximum 2 MB',
+              style: TextStyle(
+                color: secondaryText,
+                fontSize: 11,
+              ),
+            ),
             const SizedBox(height: 12),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
@@ -1211,9 +1509,11 @@ class _BatchEditorDialogState extends State<BatchEditorDialog> {
               subtitle: const Text('Enable or disable this batch'),
               value: isActive,
               activeThumbColor: green,
-              onChanged: (value) {
-                setState(() => isActive = value);
-              },
+              onChanged: saving
+                  ? null
+                  : (value) {
+                      setState(() => isActive = value);
+                    },
             ),
           ],
         ),
