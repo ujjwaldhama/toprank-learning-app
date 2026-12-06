@@ -47,7 +47,7 @@ class TopRankApp extends StatelessWidget {
   }
 }
 
-// AUTH GATE: CHECK FIRESTORE ROLE
+// AUTH GATE
 
 class AuthGate extends StatelessWidget {
   const AuthGate({super.key});
@@ -62,10 +62,7 @@ class AuthGate extends StatelessWidget {
         }
 
         final user = authSnapshot.data;
-
-        if (user == null) {
-          return const LoginScreen();
-        }
+        if (user == null) return const LoginScreen();
 
         return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
           stream: FirebaseFirestore.instance
@@ -91,16 +88,10 @@ class AuthGate extends StatelessWidget {
               );
             }
 
-            final data = profileSnapshot.data!.data();
-            final role = data?['role'];
+            final role = profileSnapshot.data!.data()?['role'];
 
-            if (role == 'admin') {
-              return const AdminDashboard();
-            }
-
-            if (role == 'student') {
-              return const HomeScreen();
-            }
+            if (role == 'admin') return const AdminDashboard();
+            if (role == 'student') return const HomeScreen();
 
             return const AccessProblemScreen(
               message: 'Your account role is not valid.',
@@ -118,9 +109,7 @@ class LoadingScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return const Scaffold(
-      body: Center(
-        child: CircularProgressIndicator(color: green),
-      ),
+      body: Center(child: CircularProgressIndicator(color: green)),
     );
   }
 }
@@ -216,9 +205,7 @@ class _LoginScreenState extends State<LoginScreen> {
     } on FirebaseAuthException catch (e) {
       if (mounted) showMessage(context, authError(e.code));
     } catch (_) {
-      if (mounted) {
-        showMessage(context, 'Something went wrong. Please try again.');
-      }
+      if (mounted) showMessage(context, 'Something went wrong.');
     }
 
     if (mounted) setState(() => loading = false);
@@ -391,8 +378,8 @@ class _SignupScreenState extends State<SignupScreen> {
     setState(() => loading = true);
 
     try {
-      final credential = await FirebaseAuth.instance
-          .createUserWithEmailAndPassword(
+      final credential =
+          await FirebaseAuth.instance.createUserWithEmailAndPassword(
         email: email.text.trim(),
         password: password.text,
       );
@@ -414,17 +401,12 @@ class _SignupScreenState extends State<SignupScreen> {
         });
       }
 
-      if (mounted) {
-        showMessage(context, 'Account created successfully!');
-      }
+      if (mounted) showMessage(context, 'Account created successfully!');
     } on FirebaseAuthException catch (e) {
       if (mounted) showMessage(context, authError(e.code));
     } catch (_) {
       if (mounted) {
-        showMessage(
-          context,
-          'Account created, but profile setup failed. Please contact support.',
-        );
+        showMessage(context, 'Account created, but profile setup failed.');
       }
     }
 
@@ -459,10 +441,7 @@ class _SignupScreenState extends State<SignupScreen> {
               TextField(
                 controller: name,
                 textCapitalization: TextCapitalization.words,
-                decoration: inputDecoration(
-                  'Full Name',
-                  Icons.person_outline,
-                ),
+                decoration: inputDecoration('Full Name', Icons.person_outline),
               ),
               const SizedBox(height: 15),
               TextField(
@@ -692,10 +671,18 @@ class AdminDashboard extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 15),
-          const AdminFeatureTile(
+          AdminFeatureTile(
             icon: Icons.school_rounded,
             title: 'Manage Batches',
             subtitle: 'Create and manage student batches',
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => const ManageBatchesScreen(),
+                ),
+              );
+            },
           ),
           const AdminFeatureTile(
             icon: Icons.folder_rounded,
@@ -714,7 +701,7 @@ class AdminDashboard extends StatelessWidget {
           ),
           const SizedBox(height: 20),
           const Text(
-            'These management features will be connected to Firestore in the next development step.',
+            'Manage Batches is now connected to Firestore.',
             textAlign: TextAlign.center,
             style: TextStyle(color: secondaryText),
           ),
@@ -740,12 +727,14 @@ class AdminFeatureTile extends StatelessWidget {
   final IconData icon;
   final String title;
   final String subtitle;
+  final VoidCallback? onTap;
 
   const AdminFeatureTile({
     super.key,
     required this.icon,
     required this.title,
     required this.subtitle,
+    this.onTap,
   });
 
   @override
@@ -783,7 +772,472 @@ class AdminFeatureTile extends StatelessWidget {
             style: const TextStyle(color: secondaryText),
           ),
         ),
+        trailing: const Icon(Icons.chevron_right, color: green),
+        onTap: onTap,
       ),
+    );
+  }
+}
+
+// MANAGE BATCHES
+
+class ManageBatchesScreen extends StatelessWidget {
+  const ManageBatchesScreen({super.key});
+
+  CollectionReference<Map<String, dynamic>> get batches =>
+      FirebaseFirestore.instance.collection('batches');
+
+  Future<void> openEditor(
+    BuildContext context, {
+    String? documentId,
+    Map<String, dynamic>? existing,
+  }) async {
+    await showDialog(
+      context: context,
+      builder: (_) => BatchEditorDialog(
+        documentId: documentId,
+        existing: existing,
+      ),
+    );
+  }
+
+  Future<void> deleteBatch(
+    BuildContext context,
+    String documentId,
+    String batchName,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Delete Batch?'),
+        content: Text('Are you sure you want to delete "$batchName"?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('CANCEL'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text(
+              'DELETE',
+              style: TextStyle(color: Colors.red),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true) return;
+
+    try {
+      await batches.doc(documentId).delete();
+      if (context.mounted) {
+        showMessage(context, 'Batch deleted successfully');
+      }
+    } catch (_) {
+      if (context.mounted) {
+        showMessage(context, 'Could not delete batch. Please try again.');
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text(
+          'Manage Batches',
+          style: TextStyle(fontWeight: FontWeight.bold),
+        ),
+      ),
+      floatingActionButton: FloatingActionButton.extended(
+        backgroundColor: lime,
+        foregroundColor: dark,
+        onPressed: () => openEditor(context),
+        icon: const Icon(Icons.add),
+        label: const Text('ADD BATCH'),
+      ),
+      body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+        stream: batches.snapshots(),
+        builder: (context, snapshot) {
+          if (snapshot.hasError) {
+            return const Center(
+              child: Text('Could not load batches. Check your connection.'),
+            );
+          }
+
+          if (snapshot.connectionState == ConnectionState.waiting) {
+            return const Center(
+              child: CircularProgressIndicator(color: green),
+            );
+          }
+
+          final documents = snapshot.data?.docs ?? [];
+
+          if (documents.isEmpty) {
+            return Center(
+              child: Padding(
+                padding: const EdgeInsets.all(25),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.school_outlined,
+                      size: 65,
+                      color: green,
+                    ),
+                    const SizedBox(height: 15),
+                    const Text(
+                      'No Batches Yet',
+                      style: TextStyle(
+                        fontSize: 21,
+                        fontWeight: FontWeight.bold,
+                        color: dark,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'Tap the button below to create your first batch.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: secondaryText),
+                    ),
+                    const SizedBox(height: 18),
+                    ElevatedButton.icon(
+                      onPressed: () => openEditor(context),
+                      icon: const Icon(Icons.add),
+                      label: const Text('CREATE FIRST BATCH'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: lime,
+                        foregroundColor: dark,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }
+
+          return ListView(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 90),
+            children: [
+              Text(
+                '${documents.length} batch(es)',
+                style: const TextStyle(
+                  color: secondaryText,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 12),
+              ...documents.map((document) {
+                final data = document.data();
+                final name = data['name']?.toString() ?? 'Untitled Batch';
+                final description =
+                    data['description']?.toString() ?? '';
+                final price = data['price'];
+                final active = data['isActive'] == true;
+
+                return Card(
+                  color: Colors.white,
+                  elevation: 0,
+                  margin: const EdgeInsets.only(bottom: 13),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(17),
+                    side: const BorderSide(color: Color(0xFFE5EADF)),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.all(15),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Container(
+                              height: 46,
+                              width: 46,
+                              decoration: BoxDecoration(
+                                color: lightGreen,
+                                borderRadius: BorderRadius.circular(13),
+                              ),
+                              child: const Icon(
+                                Icons.school_rounded,
+                                color: green,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    name,
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 16,
+                                      color: dark,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    active ? 'Active' : 'Inactive',
+                                    style: TextStyle(
+                                      color: active ? green : Colors.red,
+                                      fontWeight: FontWeight.w600,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            PopupMenuButton<String>(
+                              onSelected: (value) {
+                                if (value == 'edit') {
+                                  openEditor(
+                                    context,
+                                    documentId: document.id,
+                                    existing: data,
+                                  );
+                                } else if (value == 'delete') {
+                                  deleteBatch(context, document.id, name);
+                                }
+                              },
+                              itemBuilder: (_) => const [
+                                PopupMenuItem(
+                                  value: 'edit',
+                                  child: Text('Edit Batch'),
+                                ),
+                                PopupMenuItem(
+                                  value: 'delete',
+                                  child: Text(
+                                    'Delete Batch',
+                                    style: TextStyle(color: Colors.red),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                        if (description.isNotEmpty) ...[
+                          const SizedBox(height: 12),
+                          Text(
+                            description,
+                            style: const TextStyle(color: secondaryText),
+                          ),
+                        ],
+                        const SizedBox(height: 12),
+                        Row(
+                          children: [
+                            const Icon(
+                              Icons.currency_rupee,
+                              size: 18,
+                              color: green,
+                            ),
+                            Text(
+                              '${price ?? 0}',
+                              style: const TextStyle(
+                                color: dark,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 17,
+                              ),
+                            ),
+                            const Spacer(),
+                            Text(
+                              active ? 'Available' : 'Not available',
+                              style: TextStyle(
+                                color: active ? green : Colors.red,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              }),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+// ADD / EDIT BATCH DIALOG
+
+class BatchEditorDialog extends StatefulWidget {
+  final String? documentId;
+  final Map<String, dynamic>? existing;
+
+  const BatchEditorDialog({
+    super.key,
+    this.documentId,
+    this.existing,
+  });
+
+  @override
+  State<BatchEditorDialog> createState() => _BatchEditorDialogState();
+}
+
+class _BatchEditorDialogState extends State<BatchEditorDialog> {
+  late final TextEditingController nameController;
+  late final TextEditingController descriptionController;
+  late final TextEditingController priceController;
+
+  bool isActive = true;
+  bool saving = false;
+
+  bool get isEditing => widget.documentId != null;
+
+  @override
+  void initState() {
+    super.initState();
+    final data = widget.existing ?? {};
+
+    nameController = TextEditingController(
+      text: data['name']?.toString() ?? '',
+    );
+    descriptionController = TextEditingController(
+      text: data['description']?.toString() ?? '',
+    );
+    priceController = TextEditingController(
+      text: data['price']?.toString() ?? '',
+    );
+    isActive = data['isActive'] != false;
+  }
+
+  @override
+  void dispose() {
+    nameController.dispose();
+    descriptionController.dispose();
+    priceController.dispose();
+    super.dispose();
+  }
+
+  Future<void> saveBatch() async {
+    final name = nameController.text.trim();
+    final description = descriptionController.text.trim();
+    final priceText = priceController.text.trim();
+    final price = num.tryParse(priceText);
+
+    if (name.isEmpty) {
+      showMessage(context, 'Please enter batch name');
+      return;
+    }
+
+    if (priceText.isEmpty || price == null || price < 0) {
+      showMessage(context, 'Please enter a valid batch price');
+      return;
+    }
+
+    setState(() => saving = true);
+
+    try {
+      final data = <String, dynamic>{
+        'name': name,
+        'description': description,
+        'price': price,
+        'isActive': isActive,
+        'updatedAt': FieldValue.serverTimestamp(),
+      };
+
+      if (isEditing) {
+        await FirebaseFirestore.instance
+            .collection('batches')
+            .doc(widget.documentId)
+            .update(data);
+      } else {
+        data['createdAt'] = FieldValue.serverTimestamp();
+        await FirebaseFirestore.instance.collection('batches').add(data);
+      }
+
+      if (!mounted) return;
+      Navigator.pop(context);
+      showMessage(
+        context,
+        isEditing ? 'Batch updated successfully' : 'Batch created successfully',
+      );
+    } catch (_) {
+      if (mounted) {
+        showMessage(context, 'Could not save batch. Please try again.');
+      }
+    }
+
+    if (mounted) setState(() => saving = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(isEditing ? 'Edit Batch' : 'Create New Batch'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: nameController,
+              textCapitalization: TextCapitalization.words,
+              decoration: inputDecoration(
+                'Batch Name',
+                Icons.school_outlined,
+              ),
+            ),
+            const SizedBox(height: 14),
+            TextField(
+              controller: descriptionController,
+              maxLines: 3,
+              decoration: inputDecoration(
+                'Description',
+                Icons.description_outlined,
+              ),
+            ),
+            const SizedBox(height: 14),
+            TextField(
+              controller: priceController,
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
+              decoration: inputDecoration(
+                'Price (₹)',
+                Icons.currency_rupee,
+              ),
+            ),
+            const SizedBox(height: 12),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text(
+                'Batch Active',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
+              subtitle: const Text('Enable or disable this batch'),
+              value: isActive,
+              activeThumbColor: green,
+              onChanged: (value) {
+                setState(() => isActive = value);
+              },
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: saving ? null : () => Navigator.pop(context),
+          child: const Text('CANCEL'),
+        ),
+        ElevatedButton(
+          onPressed: saving ? null : saveBatch,
+          style: ElevatedButton.styleFrom(
+            backgroundColor: lime,
+            foregroundColor: dark,
+          ),
+          child: saving
+              ? const SizedBox(
+                  height: 18,
+                  width: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : Text(isEditing ? 'SAVE CHANGES' : 'CREATE'),
+        ),
+      ],
     );
   }
 }
@@ -811,9 +1265,7 @@ class HomeScreen extends StatelessWidget {
             onPressed: () {
               Navigator.push(
                 context,
-                MaterialPageRoute(
-                  builder: (_) => const ProfileScreen(),
-                ),
+                MaterialPageRoute(builder: (_) => const ProfileScreen()),
               );
             },
             icon: const Icon(Icons.person_outline),
@@ -1083,9 +1535,7 @@ class FolderScreen extends StatelessWidget {
             onTap: () {
               Navigator.push(
                 context,
-                MaterialPageRoute(
-                  builder: (_) => const SubFolderScreen(),
-                ),
+                MaterialPageRoute(builder: (_) => const SubFolderScreen()),
               );
             },
           ),
@@ -1096,9 +1546,8 @@ class FolderScreen extends StatelessWidget {
               Navigator.push(
                 context,
                 MaterialPageRoute(
-                  builder: (_) => const ContentScreen(
-                    title: 'Important Questions',
-                  ),
+                  builder: (_) =>
+                      const ContentScreen(title: 'Important Questions'),
                 ),
               );
             },
