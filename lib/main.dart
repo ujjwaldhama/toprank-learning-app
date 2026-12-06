@@ -6,7 +6,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 
 const Color lime = Color(0xFFA3E635);
 const Color dark = Color(0xFF172015);
-const Color background = Color(0xFFFFFFFF);
+const Color background = Colors.white;
 const Color lightGreen = Color(0xFFF7FEE7);
 const Color secondaryText = Color(0xFF687364);
 const Color green = Color(0xFF65A30D);
@@ -47,7 +47,7 @@ class TopRankApp extends StatelessWidget {
   }
 }
 
-// AUTH GATE
+// AUTH GATE: CHECK FIRESTORE ROLE
 
 class AuthGate extends StatelessWidget {
   const AuthGate({super.key});
@@ -56,19 +56,116 @@ class AuthGate extends StatelessWidget {
   Widget build(BuildContext context) {
     return StreamBuilder<User?>(
       stream: FirebaseAuth.instance.authStateChanges(),
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          return const Scaffold(
-            body: Center(child: CircularProgressIndicator()),
-          );
+      builder: (context, authSnapshot) {
+        if (authSnapshot.connectionState == ConnectionState.waiting) {
+          return const LoadingScreen();
         }
 
-        if (snapshot.hasData) {
-          return const HomeScreen();
+        final user = authSnapshot.data;
+
+        if (user == null) {
+          return const LoginScreen();
         }
 
-        return const LoginScreen();
+        return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+          stream: FirebaseFirestore.instance
+              .collection('users')
+              .doc(user.uid)
+              .snapshots(),
+          builder: (context, profileSnapshot) {
+            if (profileSnapshot.connectionState ==
+                ConnectionState.waiting) {
+              return const LoadingScreen();
+            }
+
+            if (profileSnapshot.hasError) {
+              return const AccessProblemScreen(
+                message: 'Could not verify your account. Please try again.',
+              );
+            }
+
+            if (!profileSnapshot.hasData ||
+                !profileSnapshot.data!.exists) {
+              return const AccessProblemScreen(
+                message: 'Your account profile was not found.',
+              );
+            }
+
+            final data = profileSnapshot.data!.data();
+            final role = data?['role'];
+
+            if (role == 'admin') {
+              return const AdminDashboard();
+            }
+
+            if (role == 'student') {
+              return const HomeScreen();
+            }
+
+            return const AccessProblemScreen(
+              message: 'Your account role is not valid.',
+            );
+          },
+        );
       },
+    );
+  }
+}
+
+class LoadingScreen extends StatelessWidget {
+  const LoadingScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const Scaffold(
+      body: Center(
+        child: CircularProgressIndicator(color: green),
+      ),
+    );
+  }
+}
+
+class AccessProblemScreen extends StatelessWidget {
+  final String message;
+
+  const AccessProblemScreen({super.key, required this.message});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(25),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.lock_outline, size: 55, color: green),
+              const SizedBox(height: 18),
+              const Text(
+                'Account Verification',
+                style: TextStyle(
+                  fontSize: 22,
+                  fontWeight: FontWeight.bold,
+                  color: dark,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                message,
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: secondaryText),
+              ),
+              const SizedBox(height: 22),
+              ElevatedButton(
+                onPressed: () async {
+                  await FirebaseAuth.instance.signOut();
+                },
+                child: const Text('LOGOUT'),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -117,9 +214,11 @@ class _LoginScreenState extends State<LoginScreen> {
         password: password.text,
       );
     } on FirebaseAuthException catch (e) {
-      showMessage(context, authError(e.code));
+      if (mounted) showMessage(context, authError(e.code));
     } catch (_) {
-      showMessage(context, 'Something went wrong. Please try again.');
+      if (mounted) {
+        showMessage(context, 'Something went wrong. Please try again.');
+      }
     }
 
     if (mounted) setState(() => loading = false);
@@ -319,12 +418,14 @@ class _SignupScreenState extends State<SignupScreen> {
         showMessage(context, 'Account created successfully!');
       }
     } on FirebaseAuthException catch (e) {
-      showMessage(context, authError(e.code));
+      if (mounted) showMessage(context, authError(e.code));
     } catch (_) {
-      showMessage(
-        context,
-        'Account created, but profile setup failed. Please contact support.',
-      );
+      if (mounted) {
+        showMessage(
+          context,
+          'Account created, but profile setup failed. Please contact support.',
+        );
+      }
     }
 
     if (mounted) setState(() => loading = false);
@@ -411,10 +512,7 @@ class _SignupScreenState extends State<SignupScreen> {
               const Text(
                 'By creating an account, you agree to use TOPRANK responsibly.',
                 textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: secondaryText,
-                ),
+                style: TextStyle(fontSize: 12, color: secondaryText),
               ),
             ],
           ),
@@ -460,9 +558,9 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
         showMessage(context, 'Password reset email sent. Check your inbox.');
       }
     } on FirebaseAuthException catch (e) {
-      showMessage(context, authError(e.code));
+      if (mounted) showMessage(context, authError(e.code));
     } catch (_) {
-      showMessage(context, 'Something went wrong');
+      if (mounted) showMessage(context, 'Something went wrong');
     }
 
     if (mounted) setState(() => loading = false);
@@ -513,7 +611,184 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
   }
 }
 
-// HOME SCREEN
+// OWNER ADMIN DASHBOARD
+
+class AdminDashboard extends StatelessWidget {
+  const AdminDashboard({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final user = FirebaseAuth.instance.currentUser;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text(
+          'TOPRANK ADMIN',
+          style: TextStyle(
+            fontWeight: FontWeight.w900,
+            letterSpacing: 1.5,
+          ),
+        ),
+        actions: [
+          IconButton(
+            tooltip: 'Logout',
+            onPressed: () async {
+              await FirebaseAuth.instance.signOut();
+            },
+            icon: const Icon(Icons.logout),
+          ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(20),
+        children: [
+          Container(
+            padding: const EdgeInsets.all(23),
+            decoration: BoxDecoration(
+              color: lightGreen,
+              borderRadius: BorderRadius.circular(22),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Icon(
+                  Icons.admin_panel_settings_rounded,
+                  size: 45,
+                  color: green,
+                ),
+                const SizedBox(height: 15),
+                const Text(
+                  'OWNER ADMIN',
+                  style: TextStyle(
+                    color: green,
+                    fontWeight: FontWeight.bold,
+                    letterSpacing: 1.5,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Welcome ${user?.displayName?.isNotEmpty == true ? user!.displayName! : 'Admin'}!',
+                  style: const TextStyle(
+                    fontSize: 25,
+                    fontWeight: FontWeight.w900,
+                    color: dark,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  user?.email ?? '',
+                  style: const TextStyle(color: secondaryText),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 28),
+          const Text(
+            'ADMIN PANEL',
+            style: TextStyle(
+              fontSize: 19,
+              fontWeight: FontWeight.w900,
+              color: dark,
+            ),
+          ),
+          const SizedBox(height: 15),
+          const AdminFeatureTile(
+            icon: Icons.school_rounded,
+            title: 'Manage Batches',
+            subtitle: 'Create and manage student batches',
+          ),
+          const AdminFeatureTile(
+            icon: Icons.folder_rounded,
+            title: 'Manage Folders',
+            subtitle: 'Organise subjects and subfolders',
+          ),
+          const AdminFeatureTile(
+            icon: Icons.link_rounded,
+            title: 'Manage Study Content',
+            subtitle: 'Add lectures, notes and resource links',
+          ),
+          const AdminFeatureTile(
+            icon: Icons.people_alt_outlined,
+            title: 'Manage Students',
+            subtitle: 'View student accounts and access',
+          ),
+          const SizedBox(height: 20),
+          const Text(
+            'These management features will be connected to Firestore in the next development step.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: secondaryText),
+          ),
+          const SizedBox(height: 20),
+          OutlinedButton.icon(
+            onPressed: () async {
+              await FirebaseAuth.instance.signOut();
+            },
+            icon: const Icon(Icons.logout),
+            label: const Text('LOGOUT'),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: Colors.red,
+              padding: const EdgeInsets.all(15),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class AdminFeatureTile extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String subtitle;
+
+  const AdminFeatureTile({
+    super.key,
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      color: Colors.white,
+      elevation: 0,
+      margin: const EdgeInsets.only(bottom: 12),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: const BorderSide(color: Color(0xFFE5EADF)),
+      ),
+      child: ListTile(
+        contentPadding: const EdgeInsets.all(16),
+        leading: Container(
+          height: 48,
+          width: 48,
+          decoration: BoxDecoration(
+            color: lightGreen,
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: Icon(icon, color: green, size: 27),
+        ),
+        title: Text(
+          title,
+          style: const TextStyle(
+            color: dark,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        subtitle: Padding(
+          padding: const EdgeInsets.only(top: 5),
+          child: Text(
+            subtitle,
+            style: const TextStyle(color: secondaryText),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// STUDENT HOME SCREEN
 
 class HomeScreen extends StatelessWidget {
   const HomeScreen({super.key});
@@ -661,11 +936,7 @@ class ProfileScreen extends StatelessWidget {
             const CircleAvatar(
               radius: 42,
               backgroundColor: lightGreen,
-              child: Icon(
-                Icons.person,
-                size: 48,
-                color: green,
-              ),
+              child: Icon(Icons.person, size: 48, color: green),
             ),
             const SizedBox(height: 18),
             Text(
@@ -719,9 +990,7 @@ class BatchScreen extends StatelessWidget {
     ];
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Class 10th Premium Batch'),
-      ),
+      appBar: AppBar(title: const Text('Class 10th Premium Batch')),
       body: ListView(
         padding: const EdgeInsets.all(20),
         children: [
