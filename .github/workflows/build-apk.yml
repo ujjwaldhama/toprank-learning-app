@@ -49,7 +49,7 @@ jobs:
           mkdir -p android/app
           cp /tmp/toprank_backup/google-services.json android/app/google-services.json
 
-      - name: Configure Firebase Android
+      - name: Configure Firebase and Desugaring
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -68,6 +68,16 @@ jobs:
               'id("com.android.application")',
               'id("com.android.application")\n    id("com.google.gms.google-services") version "4.4.4"'
           )
+
+          if "isCoreLibraryDesugaringEnabled" not in s:
+              s = s.replace(
+                  "compileOptions {",
+                  "compileOptions {\n        isCoreLibraryDesugaringEnabled = true",
+                  1
+              )
+
+          if "coreLibraryDesugaring(" not in s:
+              s += '\n\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")\n}\n'
 
           p.write_text(s)
           PY
