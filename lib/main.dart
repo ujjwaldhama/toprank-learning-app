@@ -758,7 +758,7 @@ class AdminDashboard extends StatelessWidget {
           AdminTile(
             icon: Icons.people,
             title: 'Manage Students',
-            subtitle: 'Give batch access to a student',
+            subtitle: 'Give or cancel student batch subscriptions',
             onTap: () => Navigator.push(
               context,
               MaterialPageRoute(
@@ -2180,7 +2180,208 @@ class StudentWelcome extends StatelessWidget {
           'Explore available batches and start learning.',
           style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
         ),
+        const SizedBox(height: 18),
+        Card(
+          elevation: 0,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: const BorderSide(color: Color(0xFFE5EADF)),
+          ),
+          child: ListTile(
+            contentPadding: const EdgeInsets.all(15),
+            leading: const CircleAvatar(
+              backgroundColor: lightGreen,
+              child: Icon(Icons.receipt_long, color: green),
+            ),
+            title: const Text(
+              'Payment History',
+              style: TextStyle(
+                color: dark,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            subtitle: const Text('Check your payment request status'),
+            trailing: const Icon(Icons.chevron_right, color: green),
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => const PaymentHistoryScreen(),
+              ),
+            ),
+          ),
+        ),
       ],
+    );
+  }
+}
+
+// PAYMENT HISTORY
+
+class PaymentHistoryScreen extends StatelessWidget {
+  const PaymentHistoryScreen({super.key});
+
+  String statusText(Map<String, dynamic> data) {
+    if (data['subscriptionStatus'] == 'cancelled') {
+      return 'Success • Subscription Cancelled';
+    }
+
+    switch (data['status']) {
+      case 'pending':
+        return 'Processing';
+      case 'approved':
+        return 'Success';
+      case 'fake_payment':
+        return 'Fake Payment';
+      default:
+        return 'Unknown';
+    }
+  }
+
+  Color statusColor(Map<String, dynamic> data) {
+    if (data['subscriptionStatus'] == 'cancelled') {
+      return Colors.orange;
+    }
+
+    switch (data['status']) {
+      case 'pending':
+        return Colors.orange;
+      case 'approved':
+        return green;
+      case 'fake_payment':
+        return Colors.red;
+      default:
+        return secondaryText;
+    }
+  }
+
+  IconData statusIcon(Map<String, dynamic> data) {
+    if (data['subscriptionStatus'] == 'cancelled') {
+      return Icons.info_outline;
+    }
+
+    switch (data['status']) {
+      case 'approved':
+        return Icons.check_circle;
+      case 'fake_payment':
+        return Icons.cancel;
+      case 'pending':
+        return Icons.hourglass_top;
+      default:
+        return Icons.help_outline;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final uid = FirebaseAuth.instance.currentUser!.uid;
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Payment History')),
+      body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+        stream: db
+            .collection('paymentRequests')
+            .where('uid', isEqualTo: uid)
+            .snapshots(),
+        builder: (context, snapshot) {
+          if (snapshot.hasError) {
+            return const Center(
+              child: Text('Could not load payment history.'),
+            );
+          }
+
+          if (!snapshot.hasData) {
+            return const Center(child: CircularProgressIndicator());
+          }
+
+          final docs = snapshot.data!.docs.toList();
+
+          docs.sort((a, b) {
+            final rawA = a.data()['createdAt'];
+            final rawB = b.data()['createdAt'];
+
+            final aTime =
+                rawA is Timestamp ? rawA.millisecondsSinceEpoch : 0;
+            final bTime =
+                rawB is Timestamp ? rawB.millisecondsSinceEpoch : 0;
+
+            return bTime.compareTo(aTime);
+          });
+
+          if (docs.isEmpty) {
+            return const Center(
+              child: Text('No payment requests yet.'),
+            );
+          }
+
+          return ListView(
+            padding: const EdgeInsets.all(16),
+            children: docs.map((doc) {
+              final data = doc.data();
+              final color = statusColor(data);
+
+              return Card(
+                margin: const EdgeInsets.only(bottom: 14),
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        data['batchName']?.toString() ?? 'Batch',
+                        style: const TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.bold,
+                          color: dark,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Text('Amount: ₹${data['price'] ?? 0}'),
+                      Text(
+                        'UPI Holder: ${data['upiHolderName'] ?? ''}',
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Icon(statusIcon(data), color: color),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              statusText(data),
+                              style: TextStyle(
+                                color: color,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (data['status'] == 'pending')
+                        const Padding(
+                          padding: EdgeInsets.only(top: 8),
+                          child: Text(
+                            'Your request is being reviewed by the admin.',
+                            style: TextStyle(color: secondaryText),
+                          ),
+                        ),
+                      if (data['subscriptionStatus'] == 'cancelled')
+                        const Padding(
+                          padding: EdgeInsets.only(top: 8),
+                          child: Text(
+                            'Your batch access has been cancelled by the admin.',
+                            style: TextStyle(
+                              color: secondaryText,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              );
+            }).toList(),
+          );
+        },
+      ),
     );
   }
 }
@@ -2217,13 +2418,13 @@ class ExploreBatchesScreen extends StatelessWidget {
           children: docs.map((doc) {
             final data = doc.data();
 
-            return FutureBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-              future: db
+            return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+              stream: db
                   .collection('users')
                   .doc(uid)
                   .collection('batchAccess')
                   .doc(doc.id)
-                  .get(),
+                  .snapshots(),
               builder: (context, access) {
                 final hasAccess = access.data?.exists == true;
                 final name = data['name']?.toString() ?? 'Batch';
@@ -2788,7 +2989,7 @@ class PendingPaymentsScreen extends StatelessWidget {
   }
 }
 
-// MANAGE STUDENTS AND GIVE SUBSCRIPTION
+// MANAGE STUDENTS, GIVE SUBSCRIPTION AND CANCEL SUBSCRIPTION
 
 class ManageStudentsScreen extends StatelessWidget {
   const ManageStudentsScreen({super.key});
@@ -2866,6 +3067,82 @@ class ManageStudentsScreen extends StatelessWidget {
     }
   }
 
+  Future<void> cancelSubscription(
+    BuildContext context,
+    String studentId,
+    String batchId,
+    String batchName,
+  ) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Cancel Subscription?'),
+        content: Text(
+          'Cancel "$batchName" access for this student? The student will no longer be able to open this batch.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('KEEP ACCESS'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('CANCEL SUBSCRIPTION'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm != true) return;
+
+    final adminUid = FirebaseAuth.instance.currentUser?.uid ?? '';
+
+    try {
+      // First revoke the actual batch access.
+      await db
+          .collection('users')
+          .doc(studentId)
+          .collection('batchAccess')
+          .doc(batchId)
+          .delete();
+
+      // Update approved payment history records for this batch.
+      final requests = await db
+          .collection('paymentRequests')
+          .where('uid', isEqualTo: studentId)
+          .get();
+
+      final matchingRequests = requests.docs.where((doc) {
+        final data = doc.data();
+        return data['batchId'] == batchId &&
+            data['status'] == 'approved';
+      }).toList();
+
+      for (final request in matchingRequests) {
+        await request.reference.update({
+          'subscriptionStatus': 'cancelled',
+          'subscriptionCancelledAt': FieldValue.serverTimestamp(),
+          'subscriptionCancelledBy': adminUid,
+        });
+      }
+
+      if (context.mounted) {
+        message(context, 'Subscription cancelled. Batch access revoked.');
+      }
+    } catch (e) {
+      if (context.mounted) {
+        message(
+          context,
+          'Access may have been revoked, but an update failed: $e',
+        );
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -2893,20 +3170,142 @@ class ManageStudentsScreen extends StatelessWidget {
             children: students.map((doc) {
               final data = doc.data();
               final name = data['name']?.toString() ?? 'Student';
+              final email = data['email']?.toString() ?? '';
 
               return Card(
-                child: ListTile(
+                margin: const EdgeInsets.only(bottom: 12),
+                clipBehavior: Clip.antiAlias,
+                child: ExpansionTile(
                   leading: const CircleAvatar(
                     backgroundColor: lightGreen,
                     child: Icon(Icons.person, color: green),
                   ),
-                  title: Text(name),
-                  subtitle: Text(data['email']?.toString() ?? ''),
-                  trailing: IconButton(
-                    tooltip: 'Give Subscription',
-                    icon: const Icon(Icons.add_circle, color: green),
-                    onPressed: () => giveAccess(context, doc.id, name),
+                  title: Text(
+                    name,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      color: dark,
+                    ),
                   ),
+                  subtitle: Text(email),
+                  childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                  children: [
+                    const Divider(),
+                    const Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        'ACTIVE SUBSCRIPTIONS',
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          color: dark,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                      stream: db
+                          .collection('users')
+                          .doc(doc.id)
+                          .collection('batchAccess')
+                          .snapshots(),
+                      builder: (context, accessSnapshot) {
+                        if (accessSnapshot.hasError) {
+                          return const Padding(
+                            padding: EdgeInsets.all(8),
+                            child: Text(
+                              'Could not load subscriptions.',
+                              style: TextStyle(color: Colors.red),
+                            ),
+                          );
+                        }
+
+                        if (!accessSnapshot.hasData) {
+                          return const Padding(
+                            padding: EdgeInsets.all(12),
+                            child: Center(
+                              child: CircularProgressIndicator(),
+                            ),
+                          );
+                        }
+
+                        final accessDocs = accessSnapshot.data!.docs;
+
+                        if (accessDocs.isEmpty) {
+                          return const Padding(
+                            padding: EdgeInsets.symmetric(vertical: 10),
+                            child: Align(
+                              alignment: Alignment.centerLeft,
+                              child: Text(
+                                'No active subscriptions.',
+                                style: TextStyle(color: secondaryText),
+                              ),
+                            ),
+                          );
+                        }
+
+                        return Column(
+                          children: accessDocs.map((accessDoc) {
+                            final accessData = accessDoc.data();
+                            final batchId = accessDoc.id;
+                            final batchName =
+                                accessData['batchName']?.toString() ??
+                                    'Batch';
+
+                            return Container(
+                              margin: const EdgeInsets.only(bottom: 8),
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: lightGreen,
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: Row(
+                                children: [
+                                  const Icon(
+                                    Icons.school,
+                                    color: green,
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      batchName,
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                  TextButton(
+                                    onPressed: () => cancelSubscription(
+                                      context,
+                                      doc.id,
+                                      batchId,
+                                      batchName,
+                                    ),
+                                    style: TextButton.styleFrom(
+                                      foregroundColor: Colors.red,
+                                    ),
+                                    child: const Text('CANCEL'),
+                                  ),
+                                ],
+                              ),
+                            );
+                          }).toList(),
+                        );
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton.icon(
+                        onPressed: () => giveAccess(context, doc.id, name),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: lime,
+                          foregroundColor: dark,
+                        ),
+                        icon: const Icon(Icons.add),
+                        label: const Text('GIVE SUBSCRIPTION'),
+                      ),
+                    ),
+                  ],
                 ),
               );
             }).toList(),
@@ -3020,13 +3419,14 @@ class StudentBatchContentScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final uid = FirebaseAuth.instance.currentUser!.uid;
 
-    return FutureBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-      future: db
+    // Stream keeps the screen updated if admin cancels access.
+    return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+      stream: db
           .collection('users')
           .doc(uid)
           .collection('batchAccess')
           .doc(batchId)
-          .get(),
+          .snapshots(),
       builder: (context, access) {
         if (access.connectionState == ConnectionState.waiting) {
           return const LoadingScreen();
@@ -3036,7 +3436,13 @@ class StudentBatchContentScreen extends StatelessWidget {
           return Scaffold(
             appBar: AppBar(title: const Text('Batch Locked')),
             body: const Center(
-              child: Text('You do not have access to this batch.'),
+              child: Padding(
+                padding: EdgeInsets.all(24),
+                child: Text(
+                  'Your access to this batch is not active. Contact support if you need help.',
+                  textAlign: TextAlign.center,
+                ),
+              ),
             ),
           );
         }
