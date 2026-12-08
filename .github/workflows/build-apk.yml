@@ -1,3 +1,4 @@
+
 name: Build TOPRANK APK
 
 on:
@@ -60,6 +61,7 @@ jobs:
           permissions = [
               "android.permission.POST_NOTIFICATIONS",
               "android.permission.VIBRATE",
+              "android.permission.RECEIVE_BOOT_COMPLETED",
           ]
 
           for permission in permissions:
@@ -67,13 +69,33 @@ jobs:
               if permission not in s:
                   s = re.sub(
                       r'(<manifest\b[^>]*>)',
-                      r'\1\n    ' + tag,
+                      lambda m: m.group(1) + "\n    " + tag,
                       s,
                       count=1
                   )
 
+          receivers = """
+              <receiver
+                  android:exported="false"
+                  android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver" />
+
+              <receiver
+                  android:exported="false"
+                  android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationBootReceiver">
+                  <intent-filter>
+                      <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                      <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+                      <action android:name="android.intent.action.QUICKBOOT_POWERON"/>
+                      <action android:name="com.htc.intent.action.QUICKBOOT_POWERON"/>
+                  </intent-filter>
+              </receiver>
+          """
+
+          if "ScheduledNotificationBootReceiver" not in s:
+              s = s.replace("</application>", receivers + "\n</application>")
+
           p.write_text(s)
-          print("TOPRANK notification permissions configured.")
+          print("TOPRANK reboot notification configuration added.")
           PY
 
       - name: Configure Firebase and Desugaring
