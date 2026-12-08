@@ -1,4 +1,3 @@
-
 name: Build TOPRANK APK
 
 on:
@@ -49,6 +48,34 @@ jobs:
           mkdir -p android/app
           cp /tmp/toprank_backup/google-services.json android/app/google-services.json
 
+      - name: Configure Android Notifications
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          p = Path("android/app/src/main/AndroidManifest.xml")
+          s = p.read_text()
+
+          permissions = [
+              "android.permission.POST_NOTIFICATIONS",
+              "android.permission.VIBRATE",
+          ]
+
+          for permission in permissions:
+              tag = f'<uses-permission android:name="{permission}" />'
+              if permission not in s:
+                  s = re.sub(
+                      r'(<manifest\b[^>]*>)',
+                      r'\1\n    ' + tag,
+                      s,
+                      count=1
+                  )
+
+          p.write_text(s)
+          print("TOPRANK notification permissions configured.")
+          PY
+
       - name: Configure Firebase and Desugaring
         run: |
           python3 - <<'PY'
@@ -64,10 +91,11 @@ jobs:
               s
           )
 
-          s = s.replace(
-              'id("com.android.application")',
-              'id("com.android.application")\n    id("com.google.gms.google-services") version "4.4.4"'
-          )
+          if 'id("com.google.gms.google-services")' not in s:
+              s = s.replace(
+                  'id("com.android.application")',
+                  'id("com.android.application")\n    id("com.google.gms.google-services") version "4.4.4"'
+              )
 
           if "isCoreLibraryDesugaringEnabled" not in s:
               s = s.replace(
