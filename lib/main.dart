@@ -215,6 +215,63 @@ void message(BuildContext context, String text) {
   );
 }
 
+Future<bool> promptNotifyAllStudents(
+  BuildContext context, {
+  required String exactName,
+  required String announcementMessage,
+  required String type,
+  required String batchId,
+  String? itemId,
+  String? resourceUrl,
+}) async {
+  final notify = await showDialog<bool>(
+    context: context,
+    barrierDismissible: false,
+    builder: (ctx) => AlertDialog(
+      title: const Text('Notify All Students?'),
+      content: Text(
+        'Do you want to notify all students about "$exactName"?',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx, false),
+          child: const Text('CANCEL'),
+        ),
+        ElevatedButton(
+          onPressed: () => Navigator.pop(ctx, true),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: lime,
+            foregroundColor: dark,
+          ),
+          child: const Text('NOTIFY ALL'),
+        ),
+      ],
+    ),
+  );
+
+  if (notify != true) return false;
+
+  final payload = <String, dynamic>{
+    'title': exactName,
+    'message': announcementMessage,
+    'batchId': batchId,
+    'type': type,
+    'targetRole': 'student',
+    'createdBy': FirebaseAuth.instance.currentUser?.uid,
+    'createdAt': FieldValue.serverTimestamp(),
+  };
+
+  if (itemId != null && itemId.isNotEmpty) {
+    payload['itemId'] = itemId;
+  }
+  if (resourceUrl != null && resourceUrl.isNotEmpty) {
+    payload['resourceUrl'] = resourceUrl;
+  }
+
+  await db.collection('announcements').add(payload);
+  return true;
+}
+
 InputDecoration decoration(String label, IconData icon) {
   return InputDecoration(
     labelText: label,
@@ -381,7 +438,7 @@ class AuthGate extends StatelessWidget {
         if (user == null) return const LoginScreen();
         TopRankNotifications.saveCurrentUserToken();
 
-        return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+        return StreamBuilder<DocumentSnapshot>>(
           stream: db.collection('users').doc(user.uid).snapshots(),
           builder: (context, profile) {
             if (profile.connectionState == ConnectionState.waiting) {
@@ -1081,7 +1138,7 @@ class ManageBatchesScreen extends StatelessWidget {
         icon: const Icon(Icons.add),
         label: const Text('ADD BATCH'),
       ),
-      body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      body: StreamBuilder<QuerySnapshot>>(
         stream: db.collection('batches').snapshots(),
         builder: (context, snapshot) {
           if (snapshot.hasError) {
@@ -1294,14 +1351,40 @@ class _BatchEditorDialogState extends State<BatchEditorDialog> {
 
       if (editing) {
         await ref.doc(widget.documentId).update(data);
+        if (!mounted) return;
+        Navigator.pop(context);
+        message(context, 'Batch updated');
       } else {
         data['createdAt'] = FieldValue.serverTimestamp();
-        await ref.add(data);
-      }
+        final addedDoc = await ref.add(data);
+        if (!mounted) return;
+        setState(() => saving = false);
 
-      if (!mounted) return;
-      Navigator.pop(context);
-      message(context, editing ? 'Batch updated' : 'Batch created');
+        var notified = false;
+        try {
+          notified = await promptNotifyAllStudents(
+            context,
+            exactName: batchName,
+            announcementMessage:
+                'New batch "$batchName" is now available on TOPRANK.',
+            type: 'batch',
+            batchId: addedDoc.id,
+          );
+        } catch (_) {
+          if (mounted) {
+            Navigator.pop(context);
+            message(context, 'Batch created, but notification failed.');
+          }
+          return;
+        }
+
+        if (!mounted) return;
+        Navigator.pop(context);
+        message(
+          context,
+          notified ? 'Batch created and students notified' : 'Batch created',
+        );
+      }
     } catch (e) {
       if (mounted) {
         message(context, e.toString().replaceFirst('Exception: ', ''));
@@ -1447,7 +1530,7 @@ class ChooseBatchScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Choose Batch')),
-      body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      body: StreamBuilder<QuerySnapshot>>(
         stream: db.collection('batches').snapshots(),
         builder: (context, snapshot) {
           if (snapshot.hasError) {
@@ -1513,7 +1596,7 @@ class FolderManagerScreen extends StatelessWidget {
     required this.title,
   });
 
-  CollectionReference<Map<String, dynamic>> get items =>
+  CollectionReference> get items =>
       db.collection('batches').doc(batchId).collection('items');
 
   Future<void> openEditor(
@@ -1606,7 +1689,7 @@ class FolderManagerScreen extends StatelessWidget {
         icon: const Icon(Icons.add),
         label: const Text('ADD NEW'),
       ),
-      body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      body: StreamBuilder<QuerySnapshot>>(
         stream: items.where('parentId', isEqualTo: parentId).snapshots(),
         builder: (context, snapshot) {
           if (snapshot.hasError) {
@@ -1795,7 +1878,6 @@ class _ItemEditorDialogState extends State<ItemEditorDialog> {
   String? oldImageUrl;
   bool removeImage = false;
   bool saving = false;
-  bool notifyStudents = true;
 
   bool get editing => widget.itemId != null;
 
@@ -1894,26 +1976,46 @@ class _ItemEditorDialogState extends State<ItemEditorDialog> {
 
       if (editing) {
         await collection.doc(widget.itemId).update(data);
+        if (!mounted) return;
+        Navigator.pop(context);
+        message(context, 'Updated successfully');
       } else {
         data['createdAt'] = FieldValue.serverTimestamp();
-        await collection.add(data);
-        if (type == 'resource' && notifyStudents) {
-          await db.collection('announcements').add({
-            'title': 'New ${category.toLowerCase()} added',
-            'message': '$itemTitle is now available on TOPRANK.',
-            'resourceUrl': url.text.trim(),
-            'batchId': widget.batchId,
-            'createdBy': FirebaseAuth.instance.currentUser?.uid,
-            'targetRole': 'student',
-            'type': 'resource',
-            'createdAt': FieldValue.serverTimestamp(),
-          });
-        }
-      }
+        final addedDoc = await collection.add(data);
+        if (!mounted) return;
+        setState(() => saving = false);
 
-      if (!mounted) return;
-      Navigator.pop(context);
-      message(context, editing ? 'Updated successfully' : 'Created successfully');
+        final isFolder = type == 'folder';
+        final announcementText = isFolder
+            ? 'New folder "$itemTitle" is now available on TOPRANK.'
+            : 'New ${category.toLowerCase()} "$itemTitle" is now available on TOPRANK.';
+
+        var notified = false;
+        try {
+          notified = await promptNotifyAllStudents(
+            context,
+            exactName: itemTitle,
+            announcementMessage: announcementText,
+            type: isFolder ? 'folder' : 'resource',
+            batchId: widget.batchId,
+            itemId: addedDoc.id,
+            resourceUrl: isFolder ? null : url.text.trim(),
+          );
+        } catch (_) {
+          if (mounted) {
+            Navigator.pop(context);
+            message(context, 'Created successfully, but notification failed.');
+          }
+          return;
+        }
+
+        if (!mounted) return;
+        Navigator.pop(context);
+        message(
+          context,
+          notified ? 'Created and students notified' : 'Created successfully',
+        );
+      }
     } catch (e) {
       if (mounted) {
         message(context, e.toString().replaceFirst('Exception: ', ''));
@@ -1970,17 +2072,6 @@ class _ItemEditorDialogState extends State<ItemEditorDialog> {
               decoration: decoration('Description (optional)', Icons.notes),
             ),
             const SizedBox(height: 15),
-            if (type == 'resource' && !editing)
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Notify students about this resource'),
-                subtitle: const Text('Show an update in their notification bell'),
-                value: notifyStudents,
-                activeThumbColor: green,
-                onChanged: saving
-                    ? null
-                    : (value) => setState(() => notifyStudents = value),
-              ),
             if (type == 'resource') ...[
               if (selectedImage != null)
                 FutureBuilder<Uint8List>(
@@ -2463,7 +2554,7 @@ class PaymentHistoryScreen extends StatelessWidget {
 
     return Scaffold(
       appBar: AppBar(title: const Text('Payment History')),
-      body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      body: StreamBuilder<QuerySnapshot>>(
         stream: db
             .collection('paymentRequests')
             .where('uid', isEqualTo: uid)
@@ -2581,7 +2672,7 @@ class ExploreBatchesScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final uid = FirebaseAuth.instance.currentUser!.uid;
 
-    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+    return StreamBuilder<QuerySnapshot>>(
       stream: db
           .collection('batches')
           .where('isActive', isEqualTo: true)
@@ -2604,7 +2695,7 @@ class ExploreBatchesScreen extends StatelessWidget {
           children: docs.map((doc) {
             final data = doc.data();
 
-            return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+            return StreamBuilder<DocumentSnapshot>>(
               stream: db
                   .collection('users')
                   .doc(uid)
@@ -2977,7 +3068,7 @@ class PendingPaymentsScreen extends StatelessWidget {
 
   Future<void> reviewPayment(
     BuildContext context,
-    QueryDocumentSnapshot<Map<String, dynamic>> doc,
+    QueryDocumentSnapshot> doc,
     bool approve,
   ) async {
     final data = doc.data();
@@ -3081,7 +3172,7 @@ class PendingPaymentsScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Pending Payments')),
-      body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      body: StreamBuilder<QuerySnapshot>>(
         stream: db
             .collection('paymentRequests')
             .where('status', isEqualTo: 'pending')
@@ -3333,7 +3424,7 @@ class ManageStudentsScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Manage Students')),
-      body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      body: StreamBuilder<QuerySnapshot>>(
         stream: db.collection('users').snapshots(),
         builder: (context, snapshot) {
           if (snapshot.hasError) {
@@ -3388,7 +3479,7 @@ class ManageStudentsScreen extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(height: 8),
-                    StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                    StreamBuilder<QuerySnapshot>>(
                       stream: db
                           .collection('users')
                           .doc(doc.id)
@@ -3511,7 +3602,7 @@ class MyBatchesScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final uid = FirebaseAuth.instance.currentUser!.uid;
 
-    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+    return StreamBuilder<QuerySnapshot>>(
       stream: db
           .collection('users')
           .doc(uid)
@@ -3537,7 +3628,7 @@ class MyBatchesScreen extends StatelessWidget {
           children: docs.map((accessDoc) {
             final batchId = accessDoc.id;
 
-            return FutureBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+            return FutureBuilder<DocumentSnapshot>>(
               future: db.collection('batches').doc(batchId).get(),
               builder: (context, batch) {
                 if (!batch.hasData || !batch.data!.exists) {
@@ -3606,7 +3697,7 @@ class StudentBatchContentScreen extends StatelessWidget {
     final uid = FirebaseAuth.instance.currentUser!.uid;
 
     // Stream keeps the screen updated if admin cancels access.
-    return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+    return StreamBuilder<DocumentSnapshot>>(
       stream: db
           .collection('users')
           .doc(uid)
@@ -3637,7 +3728,7 @@ class StudentBatchContentScreen extends StatelessWidget {
           appBar: AppBar(
             title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
           ),
-          body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+          body: StreamBuilder<QuerySnapshot>>(
             stream: db
                 .collection('batches')
                 .doc(batchId)
@@ -3777,7 +3868,7 @@ class NotificationCenterScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Notifications')),
-      body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      body: StreamBuilder<QuerySnapshot>>(
         stream: db.collection('announcements').snapshots(),
         builder: (context, snapshot) {
           if (snapshot.hasError) {
