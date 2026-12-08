@@ -9,6 +9,11 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:timezone/data/latest.dart' as tzdata;
+import 'package:timezone/timezone.dart' as tz;
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 
 const Color lime = Color(0xFFA3E635);
 const Color dark = Color(0xFF172015);
@@ -24,11 +29,156 @@ const String thumbnailFunctionUrl =
     '$supabaseUrl/functions/v1/admin-thumbnail-upload';
 
 final db = FirebaseFirestore.instance;
+final GlobalKey<NavigatorState> appNavigatorKey = GlobalKey<NavigatorState>();
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp();
+  await TopRankNotifications.initialize();
   runApp(const TopRankApp());
+}
+
+
+// TOPRANK NOTIFICATIONS
+class TopRankNotifications {
+  static final FlutterLocalNotificationsPlugin plugin =
+      FlutterLocalNotificationsPlugin();
+  static const String channelId = 'toprank_hourly';
+  static const List<String> _messages = [
+    'TOPRANK: Padhai se dosti kar lo, marks khud impress honge 😎',
+    'Book khol lo! Knowledge loading... 99% 📚',
+    'Aaj ka goal: excuses ko logout karo 😂',
+    'Brain ko bhi thoda workout chahiye. Study time! 🧠',
+    'Rank ka sapna hai? Notes se rishta pakka rakho ✨',
+    'Ek topic aur! Future wala tum thanks bolega 🚀',
+    'Scroll kam, score zyada. TOPRANK reminder 😁',
+    'Padhne baitho, warna kitab tumhe miss karegi 📖',
+    'Aaj ka revision kal ka confidence hai 💪',
+    'Marks bolenge, attendance nahi! Chalo padho 😄',
+    'Your brain called. It wants new information ☎️',
+    'Chhota break khatam? Learning mode ON 🔥',
+    'Dimaag ki battery charge karo: ek chapter revise karo ⚡',
+    'Topper bhi kabhi beginner tha. Keep going 🌟',
+    'Aaj ka 30-minute focus, kal ka proud moment 🏆',
+    'Procrastination ko bolo: not today 😂',
+    'Ek page hi sahi, par aaj kuch naya seekho!',
+    'TOPRANK check: ambition high, distractions low 😎',
+    'Chalo genius ji, ek question solve ho jaye 🧩',
+    'Study streak ko break mat hone do 🔥',
+    'Notifications dekh li? Ab textbook bhi dekh lo 😜',
+    'Future bright chahiye? Aaj thoda revise karo 💡',
+    'Aaj ka mission: confusion ko clear karna 🎯',
+    'Padhai ka time hai. Bahane vacation par bhejo 🏖️',
+    'You can do it! Bas shuru karna hai 💚',
+    'Ek aur concept unlock karo 🔓',
+    'Knowledge is the only flex that keeps growing 😁',
+    'Chalo, 10 minute focus challenge? ⏱️',
+    'TOPRANK reminder: slow progress is still progress 🌱',
+    'Aaj apne kal wale version se better bano ⭐',
+  ];
+
+  static Future<void> initialize() async {
+    tzdata.initializeTimeZones();
+    tz.setLocalLocation(tz.getLocation('Asia/Kolkata'));
+    const android = AndroidInitializationSettings('@mipmap/ic_launcher');
+    const settings = InitializationSettings(android: android);
+    await plugin.initialize(
+      settings,
+      onDidReceiveNotificationResponse: (_) {
+        appNavigatorKey.currentState?.push(
+          MaterialPageRoute(builder: (_) => const NotificationCenterScreen()),
+        );
+      },
+    );
+    final androidPlugin =
+        plugin.resolvePlatformSpecificImplementation<
+            AndroidFlutterLocalNotificationsPlugin>();
+    await androidPlugin?.requestNotificationsPermission();
+
+    await FirebaseMessaging.instance.requestPermission(
+      alert: true, badge: true, sound: true,
+    );
+    FirebaseMessaging.onMessage.listen((RemoteMessage event) async {
+      final title = event.notification?.title ?? 'TOPRANK';
+      final body = event.notification?.body ?? 'A new update is available.';
+      await show(title, body, id: DateTime.now().millisecondsSinceEpoch ~/ 1000);
+    });
+    FirebaseMessaging.onMessageOpenedApp.listen((_) {
+      appNavigatorKey.currentState?.push(
+        MaterialPageRoute(builder: (_) => const NotificationCenterScreen()),
+      );
+    });
+    await saveCurrentUserToken();
+    FirebaseMessaging.instance.onTokenRefresh.listen((_) => saveCurrentUserToken());
+    await scheduleHourlyReminders();
+  }
+
+  static Future<void> saveCurrentUserToken() async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) return;
+    try {
+      final token = await FirebaseMessaging.instance.getToken();
+      if (token != null && token.isNotEmpty) {
+        await db.collection('users').doc(user.uid).set({
+          'fcmTokens': FieldValue.arrayUnion([token]),
+        }, SetOptions(merge: true));
+      }
+    } catch (_) {}
+  }
+
+  static Future<void> show(String title, String body, {int id = 1}) async {
+    const details = NotificationDetails(
+      android: AndroidNotificationDetails(
+        channelId,
+        'TOPRANK Study Reminders',
+        channelDescription: 'Hourly learning reminders and announcements',
+        importance: Importance.max,
+        priority: Priority.max,
+        category: AndroidNotificationCategory.reminder,
+        playSound: true,
+      ),
+    );
+    await plugin.show(id, title, body, details);
+  }
+
+  static Future<void> scheduleHourlyReminders() async {
+    final prefs = await SharedPreferences.getInstance();
+    final now = tz.TZDateTime.now(tz.local);
+    final dayKey = '${now.year}-${now.month}-${now.day}';
+    var queue = prefs.getStringList('toprank_hourly_queue') ?? [];
+    final savedDay = prefs.getString('toprank_hourly_day');
+    if (savedDay != dayKey || queue.isEmpty) {
+      queue = List<String>.from(_messages)..shuffle();
+      await prefs.setString('toprank_hourly_day', dayKey);
+      await prefs.setStringList('toprank_hourly_queue', queue);
+    }
+
+    await plugin.cancelAll();
+    var index = 0;
+    for (var hour = now.hour + 1; hour < 24 && index < queue.length; hour++) {
+      final when = tz.TZDateTime(tz.local, now.year, now.month, now.day, hour);
+      await plugin.zonedSchedule(
+        4000 + hour,
+        'TOPRANK 📚',
+        queue[index],
+        when,
+        const NotificationDetails(
+          android: AndroidNotificationDetails(
+            channelId,
+            'TOPRANK Study Reminders',
+            channelDescription: 'Hourly learning reminders',
+            importance: Importance.max,
+            priority: Priority.max,
+            category: AndroidNotificationCategory.reminder,
+          ),
+        ),
+        androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+        payload: 'hourly',
+      );
+      index++;
+    }
+    await prefs.setStringList('toprank_hourly_queue', queue);
+  }
 }
 
 class TopRankApp extends StatelessWidget {
@@ -37,6 +187,7 @@ class TopRankApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      navigatorKey: appNavigatorKey,
       debugShowCheckedModeBanner: false,
       title: 'TOPRANK',
       theme: ThemeData(
@@ -228,6 +379,7 @@ class AuthGate extends StatelessWidget {
 
         final user = auth.data;
         if (user == null) return const LoginScreen();
+        TopRankNotifications.saveCurrentUserToken();
 
         return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
           stream: db.collection('users').doc(user.uid).snapshots(),
@@ -1643,6 +1795,7 @@ class _ItemEditorDialogState extends State<ItemEditorDialog> {
   String? oldImageUrl;
   bool removeImage = false;
   bool saving = false;
+  bool notifyStudents = true;
 
   bool get editing => widget.itemId != null;
 
@@ -1744,6 +1897,18 @@ class _ItemEditorDialogState extends State<ItemEditorDialog> {
       } else {
         data['createdAt'] = FieldValue.serverTimestamp();
         await collection.add(data);
+        if (type == 'resource' && notifyStudents) {
+          await db.collection('announcements').add({
+            'title': 'New ${category.toLowerCase()} added',
+            'message': '$itemTitle is now available on TOPRANK.',
+            'resourceUrl': url.text.trim(),
+            'batchId': widget.batchId,
+            'createdBy': FirebaseAuth.instance.currentUser?.uid,
+            'targetRole': 'student',
+            'type': 'resource',
+            'createdAt': FieldValue.serverTimestamp(),
+          });
+        }
       }
 
       if (!mounted) return;
@@ -1805,6 +1970,17 @@ class _ItemEditorDialogState extends State<ItemEditorDialog> {
               decoration: decoration('Description (optional)', Icons.notes),
             ),
             const SizedBox(height: 15),
+            if (type == 'resource' && !editing)
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Notify students about this resource'),
+                subtitle: const Text('Show an update in their notification bell'),
+                value: notifyStudents,
+                activeThumbColor: green,
+                onChanged: saving
+                    ? null
+                    : (value) => setState(() => notifyStudents = value),
+              ),
             if (type == 'resource') ...[
               if (selectedImage != null)
                 FutureBuilder<Uint8List>(
@@ -2101,6 +2277,16 @@ class _HomeScreenState extends State<HomeScreen> {
           style: TextStyle(fontWeight: FontWeight.w900, letterSpacing: 2),
         ),
         actions: [
+          IconButton(
+            tooltip: 'Notifications',
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => const NotificationCenterScreen(),
+              ),
+            ),
+            icon: const Icon(Icons.notifications_none),
+          ),
           IconButton(
             onPressed: () => Navigator.push(
               context,
@@ -3582,6 +3768,68 @@ class StudentBatchContentScreen extends StatelessWidget {
 }
 
 // PROFILE
+
+
+class NotificationCenterScreen extends StatelessWidget {
+  const NotificationCenterScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Notifications')),
+      body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+        stream: db.collection('announcements').snapshots(),
+        builder: (context, snapshot) {
+          if (snapshot.hasError) {
+            return const Center(child: Text('Could not load notifications.'));
+          }
+          if (!snapshot.hasData) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          final docs = snapshot.data!.docs.toList()
+            ..sort((a, b) {
+              final av = a.data()['createdAt'];
+              final bv = b.data()['createdAt'];
+              final at = av is Timestamp ? av.millisecondsSinceEpoch : 0;
+              final bt = bv is Timestamp ? bv.millisecondsSinceEpoch : 0;
+              return bt.compareTo(at);
+            });
+          if (docs.isEmpty) {
+            return const Center(child: Text('No notifications yet.'));
+          }
+          return ListView.separated(
+            padding: const EdgeInsets.all(16),
+            itemCount: docs.length,
+            separatorBuilder: (_, __) => const SizedBox(height: 8),
+            itemBuilder: (context, index) {
+              final data = docs[index].data();
+              final title = data['title']?.toString() ?? 'TOPRANK Update';
+              final body = data['message']?.toString() ?? '';
+              final url = data['resourceUrl']?.toString() ?? '';
+              return Card(
+                child: ListTile(
+                  leading: const CircleAvatar(
+                    backgroundColor: lightGreen,
+                    child: Icon(Icons.notifications_active, color: green),
+                  ),
+                  title: Text(title,
+                      style: const TextStyle(fontWeight: FontWeight.bold)),
+                  subtitle: Text(body),
+                  trailing: url.isNotEmpty
+                      ? const Icon(Icons.open_in_new, color: green)
+                      : null,
+                  onTap: url.isEmpty
+                      ? null
+                      : () => openResourceLink(context, url),
+                ),
+              );
+            },
+          );
+        },
+      ),
+    );
+  }
+}
 
 class ProfileScreen extends StatelessWidget {
   const ProfileScreen({super.key});
