@@ -104,7 +104,7 @@ Future<String?> offerNotifyAllStudents(
     if (response.statusCode >= 200 && response.statusCode < 300) {
       return 'Notification sent to students.';
     }
-    return 'Announcement saved in the notification bell, but push failed (${response.statusCode}).';
+    return 'Push failed (${response.statusCode}): ${response.body}';
   } catch (e) {
     return 'Announcement/push error: ${e.toString().replaceFirst('Exception: ', '')}';
   }
