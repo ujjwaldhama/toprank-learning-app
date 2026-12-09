@@ -29,7 +29,7 @@ const String thumbnailFunctionUrl =
     '$supabaseUrl/functions/v1/admin-thumbnail-upload';
 
 const String notificationWorkerUrl =
-    'https://purple-dust-9fc1.toprank-notification-sender.workers.dev/';
+    'https://toprank-notification-worker.toprank-notification-sender.workers.dev/';
 
 /// After an item is saved, optionally publish it to every student and ask
 /// the trusted Cloudflare Worker to deliver the FCM push notification.
