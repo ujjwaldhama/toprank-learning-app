@@ -116,16 +116,34 @@ final GlobalKey<NavigatorState> appNavigatorKey = GlobalKey<NavigatorState>();
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // Firebase is required by the app, so initialize it before runApp.
   await Firebase.initializeApp();
-  await MobileAds.instance.updateRequestConfiguration(
-    RequestConfiguration(
-      ageRestrictedTreatment: AgeRestrictedTreatment.teen,
-      maxAdContentRating: MaxAdContentRating.t,
-    ),
-  );
-  await MobileAds.instance.initialize();
-  await TopRankNotifications.initialize();
+
+  // Start the UI immediately. Optional services must not prevent app launch.
   runApp(const TopRankApp());
+
+  _initializeOptionalServices();
+}
+
+Future<void> _initializeOptionalServices() async {
+  try {
+    await MobileAds.instance.updateRequestConfiguration(
+      RequestConfiguration(
+        ageRestrictedTreatment: AgeRestrictedTreatment.teen,
+        maxAdContentRating: MaxAdContentRating.t,
+      ),
+    );
+    await MobileAds.instance.initialize();
+  } catch (e) {
+    debugPrint('TOPRANK Ads initialization failed: $e');
+  }
+
+  try {
+    await TopRankNotifications.initialize();
+  } catch (e) {
+    debugPrint('TOPRANK Notifications initialization failed: $e');
+  }
 }
 
 
