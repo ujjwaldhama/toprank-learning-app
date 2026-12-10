@@ -117,6 +117,12 @@ final GlobalKey<NavigatorState> appNavigatorKey = GlobalKey<NavigatorState>();
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp();
+  await MobileAds.instance.updateRequestConfiguration(
+    RequestConfiguration(
+      ageRestrictedTreatment: AgeRestrictedTreatment.teen,
+      maxAdContentRating: MaxAdContentRating.t,
+    ),
+  );
   await MobileAds.instance.initialize();
   await TopRankNotifications.initialize();
   runApp(const TopRankApp());
