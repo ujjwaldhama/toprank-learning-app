@@ -117,13 +117,15 @@ final GlobalKey<NavigatorState> appNavigatorKey = GlobalKey<NavigatorState>();
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Firebase is required by the app, so initialize it before runApp.
-  await Firebase.initializeApp();
-
-  // Start the UI immediately. Optional services must not prevent app launch.
-  runApp(const TopRankApp());
-
-  _initializeOptionalServices();
+  try {
+    await Firebase.initializeApp();
+    runApp(const TopRankApp());
+    _initializeOptionalServices();
+  } catch (e, stack) {
+    debugPrint('TOPRANK STARTUP ERROR: $e');
+    debugPrintStack(stackTrace: stack);
+    runApp(StartupErrorApp(error: e.toString()));
+  }
 }
 
 Future<void> _initializeOptionalServices() async {
@@ -135,14 +137,58 @@ Future<void> _initializeOptionalServices() async {
       ),
     );
     await MobileAds.instance.initialize();
-  } catch (e) {
+  } catch (e, stack) {
     debugPrint('TOPRANK Ads initialization failed: $e');
+    debugPrintStack(stackTrace: stack);
   }
 
   try {
     await TopRankNotifications.initialize();
-  } catch (e) {
+  } catch (e, stack) {
     debugPrint('TOPRANK Notifications initialization failed: $e');
+    debugPrintStack(stackTrace: stack);
+  }
+}
+
+class StartupErrorApp extends StatelessWidget {
+  final String error;
+  const StartupErrorApp({super.key, required this.error});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      debugShowCheckedModeBanner: false,
+      home: Scaffold(
+        backgroundColor: Colors.white,
+        body: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Center(
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.error_outline, color: Colors.red, size: 56),
+                    const SizedBox(height: 16),
+                    const Text(
+                      'TOPRANK startup error',
+                      style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'App could not connect to Firebase during startup. Share this error with the app developer:',
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 12),
+                    SelectableText(error, textAlign: TextAlign.center),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 
