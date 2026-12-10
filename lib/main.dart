@@ -116,15 +116,53 @@ final GlobalKey<NavigatorState> appNavigatorKey = GlobalKey<NavigatorState>();
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  runApp(const TopRankBootstrap());
+}
 
-  try {
+class TopRankBootstrap extends StatefulWidget {
+  const TopRankBootstrap({super.key});
+
+  @override
+  State<TopRankBootstrap> createState() => _TopRankBootstrapState();
+}
+
+class _TopRankBootstrapState extends State<TopRankBootstrap> {
+  late final Future<void> _startup = _initializeFirebase();
+
+  Future<void> _initializeFirebase() async {
     await Firebase.initializeApp();
-    runApp(const TopRankApp());
     _initializeOptionalServices();
-  } catch (e, stack) {
-    debugPrint('TOPRANK STARTUP ERROR: $e');
-    debugPrintStack(stackTrace: stack);
-    runApp(StartupErrorApp(error: e.toString()));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<void>(
+      future: _startup,
+      builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return StartupErrorApp(error: snapshot.error.toString());
+        }
+        if (snapshot.connectionState != ConnectionState.done) {
+          return const MaterialApp(
+            debugShowCheckedModeBanner: false,
+            home: Scaffold(
+              backgroundColor: Colors.white,
+              body: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    CircularProgressIndicator(color: lime),
+                    SizedBox(height: 18),
+                    Text('Starting TOPRANK...'),
+                  ],
+                ),
+              ),
+            ),
+          );
+        }
+        return const TopRankApp();
+      },
+    );
   }
 }
 
