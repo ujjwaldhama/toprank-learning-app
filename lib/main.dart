@@ -2394,7 +2394,7 @@ class _RewardedBatchUnlockButtonState
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
-              'Watch 6 rewarded ads to unlock this batch for 6 hours. '
+              'Watch 6 rewarded ads to unlock ${widget.batchName} for 6 hours. '
               'Progress: $progress/6',
               style: const TextStyle(
                 color: secondaryText,
@@ -2644,8 +2644,6 @@ class ManageStudentsScreen extends StatelessWidget {
     );
 
     if (confirm != true) return;
-
-    final adminUid = FirebaseAuth.instance.currentUser?.uid ?? '';
 
     try {
       // First revoke the actual batch access.
