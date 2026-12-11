@@ -94,17 +94,8 @@ jobs:
           if "ScheduledNotificationBootReceiver" not in s:
               s = s.replace("</application>", receivers + "\n</application>")
 
-          admob_app_id = """
-              <meta-data
-                  android:name="com.google.android.gms.ads.APPLICATION_ID"
-                  android:value="ca-app-pub-5659609052580285~6141732789" />
-          """
-
-          if "com.google.android.gms.ads.APPLICATION_ID" not in s:
-              s = s.replace("</application>", admob_app_id + "\n</application>", 1)
-
           p.write_text(s)
-          print("TOPRANK notification and AdMob app configuration added.")
+          print("TOPRANK reboot notification configuration added.")
           PY
 
       - name: Configure Firebase and Desugaring
