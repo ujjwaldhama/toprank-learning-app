@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -14,6 +15,7 @@ import 'package:timezone/data/latest.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:google_mobile_ads/google_mobile_ads.dart';
 
 const Color lime = Color(0xFFA3E635);
 const Color dark = Color(0xFF172015);
@@ -113,10 +115,197 @@ Future<String?> offerNotifyAllStudents(
 final db = FirebaseFirestore.instance;
 final GlobalKey<NavigatorState> appNavigatorKey = GlobalKey<NavigatorState>();
 
+// AdMob IDs. Keep test mode ON while developing; switch only after testing
+// and after the rewarded SSV verification backend is configured.
+const bool admobUseTestAds = true;
+const String admobAppId = 'ca-app-pub-5659609052580285~6141732789';
+const String admobRewardedLiveId = 'ca-app-pub-5659609052580285/7270217283';
+const String admobInterstitialLiveId = 'ca-app-pub-5659609052580285/5510413055';
+const String admobBannerLiveId = 'ca-app-pub-5659609052580285/8143994451';
+
+class TopRankAds {
+  static const String _testRewarded =
+      'ca-app-pub-3940256099942544/5224354917';
+  static const String _testInterstitial =
+      'ca-app-pub-3940256099942544/1033173712';
+  static const String _testBanner =
+      'ca-app-pub-3940256099942544/6300978111';
+
+  static String get rewardedUnitId =>
+      admobUseTestAds ? _testRewarded : admobRewardedLiveId;
+  static String get interstitialUnitId =>
+      admobUseTestAds ? _testInterstitial : admobInterstitialLiveId;
+  static String get bannerUnitId =>
+      admobUseTestAds ? _testBanner : admobBannerLiveId;
+
+  static InterstitialAd? _interstitialAd;
+  static bool _initializing = false;
+
+  static Future<void> initialize() async {
+    if (_initializing) return;
+    _initializing = true;
+    try {
+      // TOPRANK is a student learning app. Limit ad content and disable
+      // personalized treatment for users under the age of consent.
+      await MobileAds.instance.updateRequestConfiguration(
+        RequestConfiguration(
+          maxAdContentRating: MaxAdContentRating.g,
+          ageRestrictedTreatment: AgeRestrictedTreatment.teen,
+        ),
+      );
+      await MobileAds.instance.initialize();
+      loadInterstitial();
+    } catch (e) {
+      debugPrint('AdMob initialization failed: $e');
+    } finally {
+      _initializing = false;
+    }
+  }
+
+  static Future<bool> showRewarded(String batchId) async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) return false;
+
+    final result = Completer<bool>();
+    RewardedAd.load(
+      adUnitId: rewardedUnitId,
+      request: const AdRequest(),
+      rewardedAdLoadCallback: RewardedAdLoadCallback(
+        onAdLoaded: (ad) {
+          // SSV custom data lets the verification backend identify the user
+          // and batch. The backend callback still needs to be configured.
+          ad.setServerSideOptions(
+            ServerSideVerificationOptions(
+              userId: user.uid,
+              customData: batchId,
+            ),
+          );
+          ad.fullScreenContentCallback = FullScreenContentCallback(
+            onAdDismissedFullScreenContent: (shownAd) {
+              shownAd.dispose();
+              if (!result.isCompleted) result.complete(false);
+            },
+            onAdFailedToShowFullScreenContent: (shownAd, error) {
+              shownAd.dispose();
+              if (!result.isCompleted) result.complete(false);
+            },
+          );
+          ad.show(
+            onUserEarnedReward: (shownAd, reward) {
+              if (!result.isCompleted) result.complete(true);
+            },
+          );
+        },
+        onAdFailedToLoad: (error) {
+          debugPrint('Rewarded ad failed to load: $error');
+          if (!result.isCompleted) result.complete(false);
+        },
+      ),
+    );
+
+    return result.future.timeout(
+      const Duration(seconds: 100),
+      onTimeout: () => false,
+    );
+  }
+
+  static void loadInterstitial() {
+    if (_interstitialAd != null) return;
+    InterstitialAd.load(
+      adUnitId: interstitialUnitId,
+      request: const AdRequest(),
+      adLoadCallback: InterstitialAdLoadCallback(
+        onAdLoaded: (ad) => _interstitialAd = ad,
+        onAdFailedToLoad: (error) {
+          debugPrint('Interstitial failed to load: $error');
+          _interstitialAd = null;
+        },
+      ),
+    );
+  }
+
+  // Interstitials are shown only after a batch screen closes, and no more
+  // often than once every 10 minutes. They never interrupt external videos.
+  static Future<void> showInterstitialAtNaturalBreak() async {
+    final prefs = await SharedPreferences.getInstance();
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final last = prefs.getInt('toprank_last_interstitial_ms') ?? 0;
+    if (now - last < const Duration(minutes: 10).inMilliseconds) return;
+
+    final ad = _interstitialAd;
+    if (ad == null) {
+      loadInterstitial();
+      return;
+    }
+
+    _interstitialAd = null;
+    await prefs.setInt('toprank_last_interstitial_ms', now);
+    ad.fullScreenContentCallback = FullScreenContentCallback(
+      onAdDismissedFullScreenContent: (shownAd) {
+        shownAd.dispose();
+        loadInterstitial();
+      },
+      onAdFailedToShowFullScreenContent: (shownAd, error) {
+        shownAd.dispose();
+        loadInterstitial();
+      },
+    );
+    ad.show();
+  }
+}
+
+class TopRankBannerAd extends StatefulWidget {
+  const TopRankBannerAd({super.key});
+
+  @override
+  State<TopRankBannerAd> createState() => _TopRankBannerAdState();
+}
+
+class _TopRankBannerAdState extends State<TopRankBannerAd> {
+  BannerAd? _banner;
+  bool _loaded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _banner = BannerAd(
+      adUnitId: TopRankAds.bannerUnitId,
+      size: AdSize.banner,
+      request: const AdRequest(),
+      listener: BannerAdListener(
+        onAdLoaded: (ad) {
+          if (mounted) setState(() => _loaded = true);
+        },
+        onAdFailedToLoad: (ad, error) {
+          ad.dispose();
+          if (mounted) setState(() => _loaded = false);
+        },
+      ),
+    )..load();
+  }
+
+  @override
+  void dispose() {
+    _banner?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_loaded || _banner == null) return const SizedBox.shrink();
+    return SizedBox(
+      width: _banner!.size.width.toDouble(),
+      height: _banner!.size.height.toDouble(),
+      child: AdWidget(ad: _banner!),
+    );
+  }
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp();
   await TopRankNotifications.initialize();
+  await TopRankAds.initialize();
   runApp(const TopRankApp());
 }
 
@@ -968,31 +1157,9 @@ class AdminDashboard extends StatelessWidget {
             ),
           ),
           AdminTile(
-            icon: Icons.qr_code,
-            title: 'Payment Settings',
-            subtitle: 'Set UPI ID and upload payment QR',
-            onTap: () => Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (_) => const PaymentSettingsScreen(),
-              ),
-            ),
-          ),
-          AdminTile(
-            icon: Icons.pending_actions,
-            title: 'Pending Payments',
-            subtitle: 'Review and approve student requests',
-            onTap: () => Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (_) => const PendingPaymentsScreen(),
-              ),
-            ),
-          ),
-          AdminTile(
             icon: Icons.people,
             title: 'Manage Students',
-            subtitle: 'Give or cancel student batch subscriptions',
+            subtitle: 'Grant or revoke lifetime batch access',
             onTap: () => Navigator.push(
               context,
               MaterialPageRoute(
@@ -1224,9 +1391,7 @@ class ManageBatchesScreen extends StatelessWidget {
                           fontWeight: FontWeight.bold,
                         ),
                       ),
-                      subtitle: Text(
-                        '${active ? 'Active' : 'Inactive'} • ₹${data['price'] ?? 0}',
-                      ),
+                      subtitle: Text(active ? 'Active' : 'Inactive'),
                       trailing: const Icon(Icons.folder_open, color: green),
                     ),
                     const Divider(height: 1),
@@ -1303,7 +1468,6 @@ class BatchEditorDialog extends StatefulWidget {
 class _BatchEditorDialogState extends State<BatchEditorDialog> {
   late final TextEditingController name;
   late final TextEditingController description;
-  late final TextEditingController price;
 
   XFile? image;
   String? imageUrl;
@@ -1320,7 +1484,6 @@ class _BatchEditorDialogState extends State<BatchEditorDialog> {
     name = TextEditingController(text: data['name']?.toString() ?? '');
     description =
         TextEditingController(text: data['description']?.toString() ?? '');
-    price = TextEditingController(text: data['price']?.toString() ?? '');
     imageUrl = data['thumbnailUrl']?.toString();
     active = data['isActive'] != false;
   }
@@ -1329,7 +1492,6 @@ class _BatchEditorDialogState extends State<BatchEditorDialog> {
   void dispose() {
     name.dispose();
     description.dispose();
-    price.dispose();
     super.dispose();
   }
 
@@ -1345,14 +1507,9 @@ class _BatchEditorDialogState extends State<BatchEditorDialog> {
 
   Future<void> save() async {
     final batchName = name.text.trim();
-    final cost = num.tryParse(price.text.trim());
 
     if (batchName.isEmpty) {
       message(context, 'Enter batch name');
-      return;
-    }
-    if (cost == null || cost < 0) {
-      message(context, 'Enter a valid price');
       return;
     }
 
@@ -1366,7 +1523,6 @@ class _BatchEditorDialogState extends State<BatchEditorDialog> {
       final data = <String, dynamic>{
         'name': batchName,
         'description': description.text.trim(),
-        'price': cost,
         'isActive': active,
         'thumbnailUrl': url,
         'updatedAt': FieldValue.serverTimestamp(),
@@ -1420,13 +1576,6 @@ class _BatchEditorDialogState extends State<BatchEditorDialog> {
               controller: description,
               maxLines: 3,
               decoration: decoration('Description', Icons.description),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: price,
-              keyboardType:
-                  const TextInputType.numberWithOptions(decimal: true),
-              decoration: decoration('Price (₹)', Icons.currency_rupee),
             ),
             const SizedBox(height: 15),
             const Align(
@@ -2146,190 +2295,6 @@ class _ItemEditorDialogState extends State<ItemEditorDialog> {
   }
 }
 
-// PAYMENT SETTINGS
-
-class PaymentSettingsScreen extends StatefulWidget {
-  const PaymentSettingsScreen({super.key});
-
-  @override
-  State<PaymentSettingsScreen> createState() => _PaymentSettingsScreenState();
-}
-
-class _PaymentSettingsScreenState extends State<PaymentSettingsScreen> {
-  final upi = TextEditingController();
-  XFile? selectedQr;
-  String? savedQr;
-  bool loading = true;
-  bool saving = false;
-  bool removeQr = false;
-
-  @override
-  void initState() {
-    super.initState();
-    loadSettings();
-  }
-
-  @override
-  void dispose() {
-    upi.dispose();
-    super.dispose();
-  }
-
-  Future<void> loadSettings() async {
-    try {
-      final doc = await db.collection('appSettings').doc('payment').get();
-      if (doc.exists) {
-        final data = doc.data() ?? {};
-        upi.text = data['upiId']?.toString() ?? '';
-        savedQr = data['qrCodeUrl']?.toString();
-      }
-    } catch (_) {
-      if (mounted) message(context, 'Could not load payment settings.');
-    }
-
-    if (mounted) setState(() => loading = false);
-  }
-
-  Future<void> pickQr() async {
-    final picked = await chooseImage(context);
-    if (picked != null && mounted) {
-      setState(() {
-        selectedQr = picked;
-        removeQr = false;
-      });
-    }
-  }
-
-  Future<void> save() async {
-    final id = upi.text.trim();
-
-    if (id.isEmpty || !id.contains('@')) {
-      message(context, 'Enter a valid UPI ID');
-      return;
-    }
-
-    setState(() => saving = true);
-
-    try {
-      var qrUrl = savedQr;
-
-      if (selectedQr != null) {
-        qrUrl = await uploadSelectedImage(selectedQr!);
-      }
-
-      if (removeQr) qrUrl = null;
-
-      await db.collection('appSettings').doc('payment').set({
-        'upiId': id,
-        'qrCodeUrl': qrUrl,
-        'updatedAt': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true));
-
-      if (!mounted) return;
-      setState(() {
-        savedQr = qrUrl;
-        selectedQr = null;
-        removeQr = false;
-      });
-      message(context, 'Payment settings saved');
-    } catch (e) {
-      if (mounted) {
-        message(context, e.toString().replaceFirst('Exception: ', ''));
-      }
-    }
-
-    if (mounted) setState(() => saving = false);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('Payment Settings')),
-      body: loading
-          ? const Center(child: CircularProgressIndicator())
-          : ListView(
-              padding: const EdgeInsets.all(20),
-              children: [
-                const Text(
-                  'UPI PAYMENT DETAILS',
-                  style: TextStyle(fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: upi,
-                  decoration: decoration('UPI ID', Icons.account_balance),
-                ),
-                const SizedBox(height: 20),
-                const Text(
-                  'PAYMENT QR CODE',
-                  style: TextStyle(fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(height: 10),
-                if (selectedQr != null)
-                  FutureBuilder<Uint8List>(
-                    future: selectedQr!.readAsBytes(),
-                    builder: (context, snapshot) => snapshot.hasData
-                        ? Image.memory(
-                            snapshot.data!,
-                            height: 230,
-                            fit: BoxFit.contain,
-                          )
-                        : const SizedBox(
-                            height: 180,
-                            child: Center(child: CircularProgressIndicator()),
-                          ),
-                  )
-                else if (!removeQr && savedQr?.isNotEmpty == true)
-                  Image.network(
-                    savedQr!,
-                    height: 230,
-                    fit: BoxFit.contain,
-                    errorBuilder: (_, __, ___) =>
-                        const Text('QR image could not be displayed.'),
-                  )
-                else
-                  Container(
-                    height: 180,
-                    color: lightGreen,
-                    child: const Center(
-                      child: Icon(Icons.qr_code_2, size: 75, color: green),
-                    ),
-                  ),
-                const SizedBox(height: 10),
-                OutlinedButton.icon(
-                  onPressed: saving ? null : pickQr,
-                  icon: const Icon(Icons.photo_library),
-                  label: const Text('UPLOAD QR FROM GALLERY'),
-                ),
-                TextButton.icon(
-                  onPressed: saving
-                      ? null
-                      : () => setState(() {
-                            selectedQr = null;
-                            removeQr = true;
-                          }),
-                  icon: const Icon(Icons.delete_outline, color: Colors.red),
-                  label: const Text(
-                    'REMOVE QR',
-                    style: TextStyle(color: Colors.red),
-                  ),
-                ),
-                const Text(
-                  'Use the official QR belonging to the parent/guardian-managed payment account. JPG, PNG or WEBP, maximum 2 MB.',
-                  style: TextStyle(color: secondaryText, fontSize: 12),
-                ),
-                const SizedBox(height: 24),
-                primaryButton(
-                  text: 'SAVE PAYMENT SETTINGS',
-                  loading: saving,
-                  onPressed: save,
-                ),
-              ],
-            ),
-    );
-  }
-}
-
 // STUDENT HOME
 
 class HomeScreen extends StatefulWidget {
@@ -2377,7 +2342,11 @@ class _HomeScreenState extends State<HomeScreen> {
         ],
       ),
       body: pages[index],
-      bottomNavigationBar: BottomNavigationBar(
+      bottomNavigationBar: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const TopRankBannerAd(),
+          BottomNavigationBar(
         currentIndex: index,
         selectedItemColor: green,
         unselectedItemColor: secondaryText,
@@ -2394,6 +2363,8 @@ class _HomeScreenState extends State<HomeScreen> {
           BottomNavigationBarItem(
             icon: Icon(Icons.menu_book),
             label: 'My Batches',
+          ),
+        ],
           ),
         ],
       ),
@@ -2447,207 +2418,7 @@ class StudentWelcome extends StatelessWidget {
           style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
         ),
         const SizedBox(height: 18),
-        Card(
-          elevation: 0,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: const BorderSide(color: Color(0xFFE5EADF)),
-          ),
-          child: ListTile(
-            contentPadding: const EdgeInsets.all(15),
-            leading: const CircleAvatar(
-              backgroundColor: lightGreen,
-              child: Icon(Icons.receipt_long, color: green),
-            ),
-            title: const Text(
-              'Payment History',
-              style: TextStyle(
-                color: dark,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-            subtitle: const Text('Check your payment request status'),
-            trailing: const Icon(Icons.chevron_right, color: green),
-            onTap: () => Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (_) => const PaymentHistoryScreen(),
-              ),
-            ),
-          ),
-        ),
       ],
-    );
-  }
-}
-
-// PAYMENT HISTORY
-
-class PaymentHistoryScreen extends StatelessWidget {
-  const PaymentHistoryScreen({super.key});
-
-  String statusText(Map<String, dynamic> data) {
-    if (data['subscriptionStatus'] == 'cancelled') {
-      return 'Success • Subscription Cancelled';
-    }
-
-    switch (data['status']) {
-      case 'pending':
-        return 'Processing';
-      case 'approved':
-        return 'Success';
-      case 'fake_payment':
-        return 'Fake Payment';
-      default:
-        return 'Unknown';
-    }
-  }
-
-  Color statusColor(Map<String, dynamic> data) {
-    if (data['subscriptionStatus'] == 'cancelled') {
-      return Colors.orange;
-    }
-
-    switch (data['status']) {
-      case 'pending':
-        return Colors.orange;
-      case 'approved':
-        return green;
-      case 'fake_payment':
-        return Colors.red;
-      default:
-        return secondaryText;
-    }
-  }
-
-  IconData statusIcon(Map<String, dynamic> data) {
-    if (data['subscriptionStatus'] == 'cancelled') {
-      return Icons.info_outline;
-    }
-
-    switch (data['status']) {
-      case 'approved':
-        return Icons.check_circle;
-      case 'fake_payment':
-        return Icons.cancel;
-      case 'pending':
-        return Icons.hourglass_top;
-      default:
-        return Icons.help_outline;
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final uid = FirebaseAuth.instance.currentUser!.uid;
-
-    return Scaffold(
-      appBar: AppBar(title: const Text('Payment History')),
-      body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-        stream: db
-            .collection('paymentRequests')
-            .where('uid', isEqualTo: uid)
-            .snapshots(),
-        builder: (context, snapshot) {
-          if (snapshot.hasError) {
-            return const Center(
-              child: Text('Could not load payment history.'),
-            );
-          }
-
-          if (!snapshot.hasData) {
-            return const Center(child: CircularProgressIndicator());
-          }
-
-          final docs = snapshot.data!.docs.toList();
-
-          docs.sort((a, b) {
-            final rawA = a.data()['createdAt'];
-            final rawB = b.data()['createdAt'];
-
-            final aTime =
-                rawA is Timestamp ? rawA.millisecondsSinceEpoch : 0;
-            final bTime =
-                rawB is Timestamp ? rawB.millisecondsSinceEpoch : 0;
-
-            return bTime.compareTo(aTime);
-          });
-
-          if (docs.isEmpty) {
-            return const Center(
-              child: Text('No payment requests yet.'),
-            );
-          }
-
-          return ListView(
-            padding: const EdgeInsets.all(16),
-            children: docs.map((doc) {
-              final data = doc.data();
-              final color = statusColor(data);
-
-              return Card(
-                margin: const EdgeInsets.only(bottom: 14),
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        data['batchName']?.toString() ?? 'Batch',
-                        style: const TextStyle(
-                          fontSize: 17,
-                          fontWeight: FontWeight.bold,
-                          color: dark,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      Text('Amount: ₹${data['price'] ?? 0}'),
-                      Text(
-                        'UPI Holder: ${data['upiHolderName'] ?? ''}',
-                      ),
-                      const SizedBox(height: 12),
-                      Row(
-                        children: [
-                          Icon(statusIcon(data), color: color),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              statusText(data),
-                              style: TextStyle(
-                                color: color,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      if (data['status'] == 'pending')
-                        const Padding(
-                          padding: EdgeInsets.only(top: 8),
-                          child: Text(
-                            'Your request is being reviewed by the admin.',
-                            style: TextStyle(color: secondaryText),
-                          ),
-                        ),
-                      if (data['subscriptionStatus'] == 'cancelled')
-                        const Padding(
-                          padding: EdgeInsets.only(top: 8),
-                          child: Text(
-                            'Your batch access has been cancelled by the admin.',
-                            style: TextStyle(
-                              color: secondaryText,
-                              fontSize: 12,
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              );
-            }).toList(),
-          );
-        },
-      ),
     );
   }
 }
@@ -2692,7 +2463,14 @@ class ExploreBatchesScreen extends StatelessWidget {
                   .doc(doc.id)
                   .snapshots(),
               builder: (context, access) {
-                final hasAccess = access.data?.exists == true;
+                final accessData = access.data?.data() ?? <String, dynamic>{};
+                final expiry = accessData['expiresAt'];
+                final source = accessData['source'];
+                final hasAccess = access.data?.exists == true &&
+                    (source == 'admin' ||
+                        (source == 'rewarded_ads' &&
+                            expiry is Timestamp &&
+                            expiry.toDate().isAfter(DateTime.now())));
                 final name = data['name']?.toString() ?? 'Batch';
                 final image = data['thumbnailUrl']?.toString() ?? '';
 
@@ -2729,46 +2507,31 @@ class ExploreBatchesScreen extends StatelessWidget {
                               data['description']?.toString() ?? '',
                               style: const TextStyle(color: secondaryText),
                             ),
-                            const SizedBox(height: 10),
-                            Text(
-                              '₹${data['price'] ?? 0}',
-                              style: const TextStyle(
-                                fontSize: 18,
-                                fontWeight: FontWeight.bold,
-                                color: green,
-                              ),
-                            ),
                             const SizedBox(height: 12),
                             if (access.connectionState ==
                                 ConnectionState.waiting)
                               const LinearProgressIndicator()
                             else
                               primaryButton(
-                                text: hasAccess ? 'OPEN BATCH' : 'PURCHASE',
+                                text: hasAccess
+                                    ? 'OPEN BATCH'
+                                    : 'UNLOCK WITH 6 ADS',
                                 onPressed: () {
-                                  if (hasAccess) {
-                                    Navigator.push(
-                                      context,
-                                      MaterialPageRoute(
-                                        builder: (_) =>
-                                            StudentBatchContentScreen(
-                                          batchId: doc.id,
-                                          batchName: name,
-                                        ),
-                                      ),
-                                    );
-                                  } else {
-                                    Navigator.push(
-                                      context,
-                                      MaterialPageRoute(
-                                        builder: (_) => PurchaseBatchScreen(
-                                          batchId: doc.id,
-                                          batchName: name,
-                                          price: data['price'] ?? 0,
-                                        ),
-                                      ),
-                                    );
-                                  }
+                                  Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (_) => hasAccess
+                                          ? StudentBatchContentScreen(
+                                              batchId: doc.id,
+                                              batchName: name,
+                                            )
+                                          : RewardUnlockScreen(
+                                              batchId: doc.id,
+                                              batchName: name,
+                                            ),
+                                    ),
+                                  ).then((_) =>
+                                      TopRankAds.showInterstitialAtNaturalBreak());
                                 },
                               ),
                           ],
@@ -2786,476 +2549,240 @@ class ExploreBatchesScreen extends StatelessWidget {
   }
 }
 
-// PURCHASE BATCH
+// REWARDED-AD BATCH UNLOCK
 
-class PurchaseBatchScreen extends StatefulWidget {
+class RewardUnlockScreen extends StatefulWidget {
   final String batchId;
   final String batchName;
-  final dynamic price;
 
-  const PurchaseBatchScreen({
+  const RewardUnlockScreen({
     super.key,
     required this.batchId,
     required this.batchName,
-    required this.price,
   });
 
   @override
-  State<PurchaseBatchScreen> createState() => _PurchaseBatchScreenState();
+  State<RewardUnlockScreen> createState() => _RewardUnlockScreenState();
 }
 
-class _PurchaseBatchScreenState extends State<PurchaseBatchScreen> {
-  final holder = TextEditingController();
-
-  String upiId = '';
-  String? qrUrl;
+class _RewardUnlockScreenState extends State<RewardUnlockScreen> {
+  int completedAds = 0;
   bool loading = true;
-  bool submitting = false;
+  bool watching = false;
+  bool verifying = false;
+  bool unlocked = false;
+
+  String get uid => FirebaseAuth.instance.currentUser!.uid;
+  DocumentReference<Map<String, dynamic>> get progressRef => db
+      .collection('users')
+      .doc(uid)
+      .collection('adProgress')
+      .doc(widget.batchId);
+  DocumentReference<Map<String, dynamic>> get accessRef => db
+      .collection('users')
+      .doc(uid)
+      .collection('batchAccess')
+      .doc(widget.batchId);
 
   @override
   void initState() {
     super.initState();
-    loadPaymentSettings();
+    loadProgress();
   }
 
-  @override
-  void dispose() {
-    holder.dispose();
-    super.dispose();
-  }
-
-  Future<void> loadPaymentSettings() async {
+  Future<void> loadProgress() async {
     try {
-      final doc = await db.collection('appSettings').doc('payment').get();
-      if (doc.exists) {
-        final data = doc.data() ?? {};
-        upiId = data['upiId']?.toString() ?? '';
-        qrUrl = data['qrCodeUrl']?.toString();
-      }
-    } catch (_) {
-      if (mounted) message(context, 'Could not load payment details.');
-    }
-
-    if (mounted) setState(() => loading = false);
-  }
-
-  Future<void> openUpi() async {
-    if (upiId.isEmpty) {
-      message(context, 'UPI payment is not configured yet.');
-      return;
-    }
-
-    final amount = (double.tryParse(widget.price.toString()) ?? 0)
-        .toStringAsFixed(2);
-
-    final uri = Uri.parse(
-      'upi://pay?pa=${Uri.encodeComponent(upiId)}'
-      '&pn=${Uri.encodeComponent('TOPRANK')}'
-      '&am=$amount&cu=INR'
-      '&tn=${Uri.encodeComponent('TOPRANK ${widget.batchName}')}',
-    );
-
-    try {
-      final opened = await launchUrl(
-        uri,
-        mode: LaunchMode.externalApplication,
-      );
-
-      if (!opened && mounted) {
-        message(context, 'No UPI app could open this payment link.');
-      }
-    } catch (_) {
-      if (mounted) message(context, 'Could not open UPI app.');
-    }
-  }
-
-  Future<void> submitRequest() async {
-    final user = FirebaseAuth.instance.currentUser;
-    if (user == null) {
-      message(context, 'Please login again.');
-      return;
-    }
-
-    final holderName = holder.text.trim();
-    if (holderName.isEmpty) {
-      message(context, 'Enter UPI account holder name');
-      return;
-    }
-
-    setState(() => submitting = true);
-
-    try {
-      final accessRef = db
-          .collection('users')
-          .doc(user.uid)
-          .collection('batchAccess')
-          .doc(widget.batchId);
-
       final access = await accessRef.get();
-      if (access.exists) {
-        if (mounted) message(context, 'You already have access to this batch.');
+      final accessData = access.data() ?? {};
+      final expiry = accessData['expiresAt'];
+      final source = accessData['source'];
+      final validAccess = access.exists &&
+          (source == 'admin' ||
+              (source == 'rewarded_ads' &&
+                  expiry is Timestamp &&
+                  expiry.toDate().isAfter(DateTime.now())));
+      if (validAccess) {
+        if (mounted) openBatch();
         return;
       }
-
-      final requests = await db
-          .collection('paymentRequests')
-          .where('uid', isEqualTo: user.uid)
-          .get();
-
-      final pending = requests.docs.any((doc) {
-        final data = doc.data();
-        return data['batchId'] == widget.batchId &&
-            data['status'] == 'pending';
-      });
-
-      if (pending) {
-        if (mounted) {
-          message(context, 'Your payment request is already pending.');
-        }
-        return;
-      }
-
-      final profile = await db.collection('users').doc(user.uid).get();
-      final profileData = profile.data() ?? {};
-
-      final cost = num.tryParse(widget.price.toString()) ?? 0;
-
-      await db.collection('paymentRequests').add({
-        'uid': user.uid,
-        'studentName': profileData['name']?.toString() ??
-            user.displayName ??
-            'Student',
-        'studentEmail': user.email ?? '',
-        'batchId': widget.batchId,
-        'batchName': widget.batchName,
-        'price': cost,
-        'upiHolderName': holderName,
-        'status': 'pending',
-        'createdAt': FieldValue.serverTimestamp(),
-      });
-
-      if (!mounted) return;
-      message(context, 'Request submitted. Wait for admin verification.');
-      Navigator.pop(context);
-    } catch (e) {
+      final progress = await progressRef.get();
       if (mounted) {
-        message(context, 'Request failed: ${e.toString()}');
-      }
-    } finally {
-      if (mounted) setState(() => submitting = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('Purchase Batch')),
-      body: loading
-          ? const Center(child: CircularProgressIndicator())
-          : ListView(
-              padding: const EdgeInsets.all(20),
-              children: [
-                Text(
-                  widget.batchName,
-                  style: const TextStyle(
-                    fontSize: 23,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  'Amount: ₹${widget.price}',
-                  style: const TextStyle(
-                    color: green,
-                    fontSize: 20,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                const SizedBox(height: 20),
-                const Text(
-                  'SCAN AND PAY',
-                  style: TextStyle(fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(height: 12),
-                if (qrUrl?.isNotEmpty == true)
-                  Center(
-                    child: Image.network(
-                      qrUrl!,
-                      height: 230,
-                      fit: BoxFit.contain,
-                      errorBuilder: (_, __, ___) =>
-                          const Text('QR code could not be loaded.'),
-                    ),
-                  )
-                else
-                  Container(
-                    height: 170,
-                    color: lightGreen,
-                    child: const Center(
-                      child: Text('QR code not available'),
-                    ),
-                  ),
-                const SizedBox(height: 12),
-                if (upiId.isNotEmpty)
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('UPI ID'),
-                    subtitle: Text(upiId),
-                    trailing: IconButton(
-                      icon: const Icon(Icons.copy, color: green),
-                      onPressed: () {
-                        Clipboard.setData(ClipboardData(text: upiId));
-                        message(context, 'UPI ID copied');
-                      },
-                    ),
-                  ),
-                const SizedBox(height: 10),
-                primaryButton(
-                  text: 'OPEN UPI APP',
-                  onPressed: openUpi,
-                ),
-                const SizedBox(height: 22),
-                const Text(
-                  'AFTER PAYMENT',
-                  style: TextStyle(fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(height: 8),
-                const Text(
-                  'After completing payment, enter the UPI account holder name and submit your request. Admin will verify the actual payment before granting access.',
-                  style: TextStyle(color: secondaryText),
-                ),
-                const SizedBox(height: 14),
-                TextField(
-                  controller: holder,
-                  decoration: decoration(
-                    'UPI Account Holder Name',
-                    Icons.person_outline,
-                  ),
-                ),
-                const SizedBox(height: 18),
-                primaryButton(
-                  text: 'PAYMENT DONE - SUBMIT REQUEST',
-                  loading: submitting,
-                  onPressed: submitting ? null : submitRequest,
-                ),
-                const SizedBox(height: 12),
-                const Text(
-                  'The holder name is only a reference, not payment proof. Ask your parent/guardian to manage the payment account and verify the payment.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: secondaryText, fontSize: 12),
-                ),
-              ],
-            ),
-    );
-  }
-}
-
-// PENDING PAYMENTS
-
-class PendingPaymentsScreen extends StatelessWidget {
-  const PendingPaymentsScreen({super.key});
-
-  Future<void> reviewPayment(
-    BuildContext context,
-    QueryDocumentSnapshot<Map<String, dynamic>> doc,
-    bool approve,
-  ) async {
-    final data = doc.data();
-    final uid = data['uid']?.toString() ?? '';
-    final batchId = data['batchId']?.toString() ?? '';
-    final adminUid = FirebaseAuth.instance.currentUser?.uid ?? '';
-
-    if (uid.isEmpty || batchId.isEmpty) {
-      message(context, 'Payment request data is incomplete.');
-      return;
-    }
-
-    if (approve) {
-      final confirm = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Approve Payment?'),
-          content: const Text(
-            'Approve only after the parent/guardian has verified the actual received payment in the UPI app transaction history.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('CANCEL'),
-            ),
-            ElevatedButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('CONFIRM APPROVAL'),
-            ),
-          ],
-        ),
-      );
-
-      if (confirm != true) return;
-    } else {
-      final confirm = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Mark Fake Payment?'),
-          content: const Text(
-            'Use this only after checking that the payment was not received.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('CANCEL'),
-            ),
-            ElevatedButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('CONFIRM'),
-            ),
-          ],
-        ),
-      );
-
-      if (confirm != true) return;
-    }
-
-    try {
-      final batch = db.batch();
-      final requestRef = db.collection('paymentRequests').doc(doc.id);
-
-      batch.update(requestRef, {
-        'status': approve ? 'approved' : 'fake_payment',
-        'reviewedAt': FieldValue.serverTimestamp(),
-        'reviewedBy': adminUid,
-      });
-
-      if (approve) {
-        final accessRef = db
-            .collection('users')
-            .doc(uid)
-            .collection('batchAccess')
-            .doc(batchId);
-
-        batch.set(accessRef, {
-          'batchId': batchId,
-          'batchName': data['batchName'] ?? '',
-          'grantedAt': FieldValue.serverTimestamp(),
-          'grantedBy': adminUid,
-          'source': 'payment',
+        setState(() {
+          completedAds = (progress.data()?['count'] as num?)?.toInt() ?? 0;
+          loading = false;
         });
       }
-
-      await batch.commit();
-
-      if (context.mounted) {
-        message(
-          context,
-          approve ? 'Payment approved. Batch access granted.' : 'Marked as Fake Payment.',
-        );
-      }
     } catch (e) {
-      if (context.mounted) {
-        message(context, 'Could not update request: $e');
+      if (mounted) {
+        setState(() => loading = false);
+        message(context, 'Could not load ad progress. Please try again.');
       }
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('Pending Payments')),
-      body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-        stream: db
-            .collection('paymentRequests')
-            .where('status', isEqualTo: 'pending')
-            .snapshots(),
-        builder: (context, snapshot) {
-          if (snapshot.hasError) {
-            return const Center(
-              child: Text('Could not load payment requests.'),
-            );
-          }
-          if (!snapshot.hasData) {
-            return const Center(child: CircularProgressIndicator());
-          }
-
-          final docs = snapshot.data!.docs;
-          if (docs.isEmpty) {
-            return const Center(child: Text('No pending payments.'));
-          }
-
-          return ListView(
-            padding: const EdgeInsets.all(16),
-            children: docs.map((doc) {
-              final data = doc.data();
-
-              return Card(
-                margin: const EdgeInsets.only(bottom: 14),
-                child: Padding(
-                  padding: const EdgeInsets.all(15),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        data['studentName']?.toString() ?? 'Student',
-                        style: const TextStyle(
-                          fontWeight: FontWeight.bold,
-                          fontSize: 17,
-                        ),
-                      ),
-                      const SizedBox(height: 5),
-                      Text(data['studentEmail']?.toString() ?? ''),
-                      const Divider(height: 22),
-                      Text('Batch: ${data['batchName'] ?? ''}'),
-                      Text('Amount: ₹${data['price'] ?? 0}'),
-                      Text(
-                        'UPI Holder: ${data['upiHolderName'] ?? ''}',
-                      ),
-                      const SizedBox(height: 10),
-                      const Text(
-                        'Verify the actual received payment in the payment account transaction history. Holder name alone is not proof.',
-                        style: TextStyle(
-                          color: secondaryText,
-                          fontSize: 12,
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: ElevatedButton(
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: green,
-                                foregroundColor: Colors.white,
-                              ),
-                              onPressed: () =>
-                                  reviewPayment(context, doc, true),
-                              child: const Text('APPROVE'),
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: OutlinedButton(
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: Colors.red,
-                              ),
-                              onPressed: () =>
-                                  reviewPayment(context, doc, false),
-                              child: const Text('FAKE PAYMENT'),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            }).toList(),
-          );
-        },
+  void openBatch() {
+    if (!mounted) return;
+    Navigator.pushReplacement(
+      context,
+      MaterialPageRoute(
+        builder: (_) => StudentBatchContentScreen(
+          batchId: widget.batchId,
+          batchName: widget.batchName,
+        ),
       ),
     );
   }
+
+  Future<void> watchNextAd() async {
+    if (watching || loading || unlocked) return;
+    setState(() => watching = true);
+
+    // The trusted SSV backend is the source of truth for reward count and
+    // access grants. The client callback alone never writes batchAccess.
+    final before = await progressRef.get();
+    final oldCount = (before.data()?['count'] as num?)?.toInt() ?? 0;
+    final earned = await TopRankAds.showRewarded(widget.batchId);
+    if (!mounted) return;
+
+    if (!earned) {
+      setState(() => watching = false);
+      message(context, 'Ad could not be completed. Please try again.');
+      return;
+    }
+
+    setState(() => verifying = true);
+    try {
+      final progressUpdate = progressRef.snapshots().firstWhere((snapshot) {
+        final count = (snapshot.data()?['count'] as num?)?.toInt() ?? 0;
+        return count > oldCount;
+      });
+      final accessUpdate = accessRef.snapshots().firstWhere((snapshot) {
+        final data = snapshot.data() ?? <String, dynamic>{};
+        final expiry = data['expiresAt'];
+        return snapshot.exists &&
+            data['source'] == 'rewarded_ads' &&
+            expiry is Timestamp &&
+            expiry.toDate().isAfter(DateTime.now());
+      });
+
+      await Future.any([progressUpdate, accessUpdate]).timeout(
+        const Duration(seconds: 120),
+      );
+
+      final access = await accessRef.get();
+      final accessData = access.data() ?? <String, dynamic>{};
+      final expiry = accessData['expiresAt'];
+      final hasTemporaryAccess = access.exists &&
+          accessData['source'] == 'rewarded_ads' &&
+          expiry is Timestamp &&
+          expiry.toDate().isAfter(DateTime.now());
+
+      if (!mounted) return;
+      if (hasTemporaryAccess) {
+        setState(() {
+          completedAds = 6;
+          unlocked = true;
+          watching = false;
+          verifying = false;
+        });
+        message(context, 'Batch unlocked for 6 hours!');
+        openBatch();
+      } else {
+        final latest = await progressRef.get();
+        if (!mounted) return;
+        final count = (latest.data()?['count'] as num?)?.toInt() ?? oldCount;
+        setState(() {
+          completedAds = count;
+          watching = false;
+          verifying = false;
+        });
+        message(context, 'Ad verified. $count/6 completed.');
+      }
+    } on TimeoutException {
+      if (!mounted) return;
+      await loadProgress();
+      if (!mounted) return;
+      setState(() {
+        watching = false;
+        verifying = false;
+      });
+      message(
+        context,
+        'Ad completed. Server verification is still pending. Please refresh shortly.',
+      );
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          watching = false;
+          verifying = false;
+        });
+        message(context, 'Reward verification could not be checked.');
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Unlock Batch')),
+      body: loading
+          ? const Center(child: CircularProgressIndicator())
+          : Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Icon(Icons.lock_open_rounded, size: 62, color: green),
+                  const SizedBox(height: 18),
+                  Text(
+                    widget.batchName,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 22,
+                      fontWeight: FontWeight.bold,
+                      color: dark,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  const Text(
+                    'Complete 6 rewarded ads to unlock this batch for 6 hours.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: secondaryText),
+                  ),
+                  const SizedBox(height: 24),
+                  Text(
+                    '$completedAds / 6 ads completed',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  LinearProgressIndicator(value: completedAds / 6),
+                  const SizedBox(height: 24),
+                  primaryButton(
+                    text: verifying
+                        ? 'VERIFYING REWARD...'
+                        : (watching ? 'LOADING AD...' : 'WATCH NEXT REWARDED AD'),
+                    loading: watching || verifying,
+                    onPressed: watching || verifying ? null : watchNextAd,
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'You can stop anytime. Only completed rewarded ads count.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 12, color: secondaryText),
+                  ),
+                ],
+              ),
+            ),
+    );
+  }
 }
 
-// MANAGE STUDENTS, GIVE SUBSCRIPTION AND CANCEL SUBSCRIPTION
+// MANAGE STUDENTS AND LIFETIME ACCESS
 
 class ManageStudentsScreen extends StatelessWidget {
   const ManageStudentsScreen({super.key});
@@ -3342,7 +2869,7 @@ class ManageStudentsScreen extends StatelessWidget {
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Cancel Subscription?'),
+        title: const Text('Revoke Batch Access?'),
         content: Text(
           'Cancel "$batchName" access for this student? The student will no longer be able to open this batch.',
         ),
@@ -3357,7 +2884,7 @@ class ManageStudentsScreen extends StatelessWidget {
               foregroundColor: Colors.white,
             ),
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('CANCEL SUBSCRIPTION'),
+            child: const Text('REVOKE ACCESS'),
           ),
         ],
       ),
@@ -3365,7 +2892,6 @@ class ManageStudentsScreen extends StatelessWidget {
 
     if (confirm != true) return;
 
-    final adminUid = FirebaseAuth.instance.currentUser?.uid ?? '';
 
     try {
       // First revoke the actual batch access.
@@ -3376,28 +2902,8 @@ class ManageStudentsScreen extends StatelessWidget {
           .doc(batchId)
           .delete();
 
-      // Update approved payment history records for this batch.
-      final requests = await db
-          .collection('paymentRequests')
-          .where('uid', isEqualTo: studentId)
-          .get();
-
-      final matchingRequests = requests.docs.where((doc) {
-        final data = doc.data();
-        return data['batchId'] == batchId &&
-            data['status'] == 'approved';
-      }).toList();
-
-      for (final request in matchingRequests) {
-        await request.reference.update({
-          'subscriptionStatus': 'cancelled',
-          'subscriptionCancelledAt': FieldValue.serverTimestamp(),
-          'subscriptionCancelledBy': adminUid,
-        });
-      }
-
       if (context.mounted) {
-        message(context, 'Subscription cancelled. Batch access revoked.');
+        message(context, 'Batch access revoked.');
       }
     } catch (e) {
       if (context.mounted) {
@@ -3460,7 +2966,7 @@ class ManageStudentsScreen extends StatelessWidget {
                     const Align(
                       alignment: Alignment.centerLeft,
                       child: Text(
-                        'ACTIVE SUBSCRIPTIONS',
+                        'ACTIVE BATCH ACCESS',
                         style: TextStyle(
                           fontWeight: FontWeight.bold,
                           color: dark,
@@ -3502,7 +3008,7 @@ class ManageStudentsScreen extends StatelessWidget {
                             child: Align(
                               alignment: Alignment.centerLeft,
                               child: Text(
-                                'No active subscriptions.',
+                                'No active batch access.',
                                 style: TextStyle(color: secondaryText),
                               ),
                             ),
@@ -3568,7 +3074,7 @@ class ManageStudentsScreen extends StatelessWidget {
                           foregroundColor: dark,
                         ),
                         icon: const Icon(Icons.add),
-                        label: const Text('GIVE SUBSCRIPTION'),
+                        label: const Text('GIVE LIFETIME ACCESS'),
                       ),
                     ),
                   ],
@@ -3605,10 +3111,18 @@ class MyBatchesScreen extends StatelessWidget {
           return const Center(child: CircularProgressIndicator());
         }
 
-        final docs = snapshot.data!.docs;
+        final docs = snapshot.data!.docs.where((doc) {
+          final data = doc.data();
+          final source = data['source'];
+          final expiry = data['expiresAt'];
+          return source == 'admin' ||
+              (source == 'rewarded_ads' &&
+                  expiry is Timestamp &&
+                  expiry.toDate().isAfter(DateTime.now()));
+        }).toList();
         if (docs.isEmpty) {
           return const Center(
-            child: Text('You have not purchased any batches yet.'),
+            child: Text('No active batches. Explore a batch to unlock it.'),
           );
         }
 
@@ -3653,7 +3167,8 @@ class MyBatchesScreen extends StatelessWidget {
                           batchName: name,
                         ),
                       ),
-                    ),
+                    ).then((_) =>
+                        TopRankAds.showInterstitialAtNaturalBreak()),
                   ),
                 );
               },
@@ -3698,7 +3213,15 @@ class StudentBatchContentScreen extends StatelessWidget {
           return const LoadingScreen();
         }
 
-        if (access.hasError || access.data?.exists != true) {
+        final accessData = access.data?.data() ?? <String, dynamic>{};
+        final expiry = accessData['expiresAt'];
+        final source = accessData['source'];
+        final validAccess = access.data?.exists == true &&
+            (source == 'admin' ||
+                (source == 'rewarded_ads' &&
+                    expiry is Timestamp &&
+                    expiry.toDate().isAfter(DateTime.now())));
+        if (access.hasError || !validAccess) {
           return Scaffold(
             appBar: AppBar(title: const Text('Batch Locked')),
             body: const Center(
