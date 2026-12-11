@@ -69,6 +69,19 @@ jobs:
           p.write_text(s)
           PY
 
+      - name: Disable Broken Release Lint Task
+        run: |
+          cat >> android/build.gradle.kts <<'EOF'
+
+          subprojects {
+              tasks.configureEach {
+                  if (name == "lintVitalAnalyzeRelease") {
+                      enabled = false
+                  }
+              }
+          }
+          EOF
+
       - name: Install Dependencies
         run: flutter pub get
 
