@@ -1,4 +1,3 @@
-
 name: toprank
 description: TOPRANK Learning App
 publish_to: 'none'
@@ -24,6 +23,7 @@ dependencies:
   timezone: ^0.10.1
   shared_preferences: ^2.5.3
   firebase_messaging: ^16.0.3
+  google_mobile_ads: ^9.3.0
 
 dev_dependencies:
   flutter_test:
