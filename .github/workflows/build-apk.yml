@@ -1,4 +1,3 @@
-
 name: Build TOPRANK APK
 
 on:
@@ -49,7 +48,7 @@ jobs:
           mkdir -p android/app
           cp /tmp/toprank_backup/google-services.json android/app/google-services.json
 
-      - name: Configure Android Notifications
+      - name: Configure Android Notifications and AdMob
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -94,8 +93,26 @@ jobs:
           if "ScheduledNotificationBootReceiver" not in s:
               s = s.replace("</application>", receivers + "\n</application>")
 
+          admob_id = "ca-app-pub-5659609052580285~6141732789"
+
+          metadata = re.compile(
+              r'<meta-data\s+[^>]*android:name="com\.google\.android\.gms\.ads\.APPLICATION_ID"[^>]*/>',
+              re.DOTALL
+          )
+
+          admob_tag = (
+              '<meta-data '
+              'android:name="com.google.android.gms.ads.APPLICATION_ID" '
+              f'android:value="{admob_id}" />'
+          )
+
+          if metadata.search(s):
+              s = metadata.sub(admob_tag, s)
+          else:
+              s = s.replace("</application>", "    " + admob_tag + "\n</application>", 1)
+
           p.write_text(s)
-          print("TOPRANK reboot notification configuration added.")
+          print("Notifications and AdMob App ID configured.")
           PY
 
       - name: Configure Firebase and Desugaring
