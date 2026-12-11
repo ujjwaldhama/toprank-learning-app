@@ -1,166 +1,168 @@
+
 name: Build TOPRANK APK
 
 on:
-workflow_dispatch:
-push:
-branches:
-- main
+  workflow_dispatch:
+  push:
+    branches:
+      - main
 
 permissions:
-contents: read
+  contents: read
 
 jobs:
-build:
-runs-on: ubuntu-latest
+  build:
+    runs-on: ubuntu-latest
 
-steps:  
-  - name: Checkout Repository  
-    uses: actions/checkout@v4  
-    with:  
-      ref: main  
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
 
-  - name: Setup Java  
-    uses: actions/setup-java@v4  
-    with:  
-      distribution: temurin  
-      java-version: '17'  
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
 
-  - name: Setup Flutter  
-    uses: subosito/flutter-action@v2  
-    with:  
-      channel: stable  
-      cache: true  
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
 
-  - name: Backup TOPRANK Files  
-    run: |  
-      mkdir -p /tmp/toprank_backup  
-      cp lib/main.dart /tmp/toprank_backup/main.dart  
-      cp pubspec.yaml /tmp/toprank_backup/pubspec.yaml  
-      cp google-services.json /tmp/toprank_backup/google-services.json  
+      - name: Backup TOPRANK Files
+        run: |
+          mkdir -p /tmp/toprank_backup
+          cp lib/main.dart /tmp/toprank_backup/main.dart
+          cp pubspec.yaml /tmp/toprank_backup/pubspec.yaml
+          cp google-services.json /tmp/toprank_backup/google-services.json
 
-  - name: Create Android Project  
-    run: flutter create --platforms=android .  
+      - name: Create Android Project
+        run: flutter create --platforms=android .
 
-  - name: Restore TOPRANK Files  
-    run: |  
-      cp /tmp/toprank_backup/main.dart lib/main.dart  
-      cp /tmp/toprank_backup/pubspec.yaml pubspec.yaml  
-      mkdir -p android/app  
-      cp /tmp/toprank_backup/google-services.json android/app/google-services.json  
+      - name: Restore TOPRANK Files
+        run: |
+          cp /tmp/toprank_backup/main.dart lib/main.dart
+          cp /tmp/toprank_backup/pubspec.yaml pubspec.yaml
+          mkdir -p android/app
+          cp /tmp/toprank_backup/google-services.json android/app/google-services.json
 
-  - name: Configure Android Notifications  
-    run: |  
-      python3 - <<'PY'  
-      from pathlib import Path  
-      import re  
+      - name: Configure Android Notifications
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
 
-      p = Path("android/app/src/main/AndroidManifest.xml")  
-      s = p.read_text()  
+          p = Path("android/app/src/main/AndroidManifest.xml")
+          s = p.read_text()
 
-      permissions = [  
-          "android.permission.POST_NOTIFICATIONS",  
-          "android.permission.VIBRATE",  
-          "android.permission.RECEIVE_BOOT_COMPLETED",  
-      ]  
+          permissions = [
+              "android.permission.POST_NOTIFICATIONS",
+              "android.permission.VIBRATE",
+              "android.permission.RECEIVE_BOOT_COMPLETED",
+          ]
 
-      for permission in permissions:  
-          tag = f'<uses-permission android:name="{permission}" />'  
-          if permission not in s:  
-              s = re.sub(  
-                  r'(<manifest\b[^>]*>)',  
-                  lambda m: m.group(1) + "\n    " + tag,  
-                  s,  
-                  count=1  
-              )  
+          for permission in permissions:
+              tag = f'<uses-permission android:name="{permission}" />'
+              if permission not in s:
+                  s = re.sub(
+                      r'(<manifest\b[^>]*>)',
+                      lambda m: m.group(1) + "\n    " + tag,
+                      s,
+                      count=1
+                  )
 
-      receivers = """  
-          <receiver  
-              android:exported="false"  
-              android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver" />  
+          receivers = """
+              <receiver
+                  android:exported="false"
+                  android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver" />
 
-          <receiver  
-              android:exported="false"  
-              android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationBootReceiver">  
-              <intent-filter>  
-                  <action android:name="android.intent.action.BOOT_COMPLETED"/>  
-                  <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>  
-                  <action android:name="android.intent.action.QUICKBOOT_POWERON"/>  
-                  <action android:name="com.htc.intent.action.QUICKBOOT_POWERON"/>  
-              </intent-filter>  
-          </receiver>  
-      """  
+              <receiver
+                  android:exported="false"
+                  android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationBootReceiver">
+                  <intent-filter>
+                      <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                      <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+                      <action android:name="android.intent.action.QUICKBOOT_POWERON"/>
+                      <action android:name="com.htc.intent.action.QUICKBOOT_POWERON"/>
+                  </intent-filter>
+              </receiver>
+          """
 
-      if "ScheduledNotificationBootReceiver" not in s:  
-          s = s.replace("</application>", receivers + "\n</application>")  
+          if "ScheduledNotificationBootReceiver" not in s:
+              s = s.replace("</application>", receivers + "\n</application>")
 
-      admob_app_id = """  
-          <meta-data  
-              android:name="com.google.android.gms.ads.APPLICATION_ID"  
-              android:value="ca-app-pub-5659609052580285~6141732789" />  
-      """  
-      if "com.google.android.gms.ads.APPLICATION_ID" not in s:  
-          s = s.replace("</application>", admob_app_id + "\\n</application>", 1)  
+          admob_app_id = """
+              <meta-data
+                  android:name="com.google.android.gms.ads.APPLICATION_ID"
+                  android:value="ca-app-pub-5659609052580285~6141732789" />
+          """
 
-      p.write_text(s)  
-      print("TOPRANK notification and AdMob app configuration added.")  
-      PY  
+          if "com.google.android.gms.ads.APPLICATION_ID" not in s:
+              s = s.replace("</application>", admob_app_id + "\n</application>", 1)
 
-  - name: Configure Firebase and Desugaring  
-    run: |  
-      python3 - <<'PY'  
-      from pathlib import Path  
-      import re  
+          p.write_text(s)
+          print("TOPRANK notification and AdMob app configuration added.")
+          PY
 
-      p = Path("android/app/build.gradle.kts")  
-      s = p.read_text()  
+      - name: Configure Firebase and Desugaring
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
 
-      s = re.sub(  
-          r'applicationId\s*=\s*"[^"]+"',  
-          'applicationId = "com.toprank.learning"',  
-          s  
-      )  
+          p = Path("android/app/build.gradle.kts")
+          s = p.read_text()
 
-      if 'id("com.google.gms.google-services")' not in s:  
-          s = s.replace(  
-              'id("com.android.application")',  
-              'id("com.android.application")\n    id("com.google.gms.google-services") version "4.4.4"'  
-          )  
+          s = re.sub(
+              r'applicationId\s*=\s*"[^"]+"',
+              'applicationId = "com.toprank.learning"',
+              s
+          )
 
-      if "isCoreLibraryDesugaringEnabled" not in s:  
-          s = s.replace(  
-              "compileOptions {",  
-              "compileOptions {\n        isCoreLibraryDesugaringEnabled = true",  
-              1  
-          )  
+          if 'id("com.google.gms.google-services")' not in s:
+              s = s.replace(
+                  'id("com.android.application")',
+                  'id("com.android.application")\n    id("com.google.gms.google-services") version "4.4.4"'
+              )
 
-      if "coreLibraryDesugaring(" not in s:  
-          s += '\n\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")\n}\n'  
+          if "isCoreLibraryDesugaringEnabled" not in s:
+              s = s.replace(
+                  "compileOptions {",
+                  "compileOptions {\n        isCoreLibraryDesugaringEnabled = true",
+                  1
+              )
 
-      p.write_text(s)  
-      PY  
+          if "coreLibraryDesugaring(" not in s:
+              s += '\n\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")\n}\n'
 
-  - name: Disable Broken Release Lint Task  
-    run: |  
-      cat >> android/build.gradle.kts <<'EOF'  
+          p.write_text(s)
+          PY
 
-      subprojects {  
-          tasks.configureEach {  
-              if (name == "lintVitalAnalyzeRelease") {  
-                  enabled = false  
-              }  
-          }  
-      }  
-      EOF  
+      - name: Disable Broken Release Lint Task
+        run: |
+          cat >> android/build.gradle.kts <<'EOF'
 
-  - name: Install Dependencies  
-    run: flutter pub get  
+          subprojects {
+              tasks.configureEach {
+                  if (name == "lintVitalAnalyzeRelease") {
+                      enabled = false
+                  }
+              }
+          }
+          EOF
 
-  - name: Build Release APK  
-    run: flutter build apk --release  
+      - name: Install Dependencies
+        run: flutter pub get
 
-  - name: Upload TOPRANK APK  
-    uses: actions/upload-artifact@v4  
-    with:  
-      name: TOPRANK-Android-APK  
-      path: build/app/outputs/flutter-apk/app-release.apk  
-      retention-days: 30
+      - name: Build Release APK
+        run: flutter build apk --release
+
+      - name: Upload TOPRANK APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: TOPRANK-Android-APK
+          path: build/app/outputs/flutter-apk/app-release.apk
+          retention-days: 30
