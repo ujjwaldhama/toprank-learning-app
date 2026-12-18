@@ -154,6 +154,17 @@ jobs:
           p.write_text(s)
           PY
 
+      - name: Fix WorkManager Dependency
+        run: |
+          cat >> android/app/build.gradle.kts <<'EOF'
+
+          configurations.configureEach {
+              resolutionStrategy.force(
+                  "androidx.work:work-runtime:2.10.5"
+              )
+          }
+          EOF
+
       - name: Disable Broken Release Lint Task
         run: |
           cat >> android/build.gradle.kts <<'EOF'
@@ -170,18 +181,15 @@ jobs:
       - name: Install Dependencies
         run: flutter pub get
 
-      - name: Find WorkManager Parent Plugin
+      - name: Verify WorkManager and Room Versions
         run: |
           cd android
 
-          echo "===== WORKMANAGER DEPENDENCY ====="
+          echo "===== WORKMANAGER ====="
           ./gradlew :app:dependencyInsight --dependency work-runtime --configuration releaseRuntimeClasspath
 
-          echo "===== ROOM DEPENDENCY ====="
+          echo "===== ROOM ====="
           ./gradlew :app:dependencyInsight --dependency room-runtime --configuration releaseRuntimeClasspath
-
-          echo "===== STARTUP DEPENDENCY ====="
-          ./gradlew :app:dependencyInsight --dependency startup-runtime --configuration releaseRuntimeClasspath
 
       - name: Build Release APK
         run: flutter build apk --release
