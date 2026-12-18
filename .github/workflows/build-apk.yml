@@ -170,13 +170,18 @@ jobs:
       - name: Install Dependencies
         run: flutter pub get
 
-      - name: Inspect WorkManager Dependencies
+      - name: Find WorkManager Parent Plugin
         run: |
           cd android
-          ./gradlew :app:dependencies --configuration releaseRuntimeClasspath > /tmp/toprank-dependencies.txt
-          echo "===== WORKMANAGER / ROOM / STARTUP / SQLITE ====="
-          grep -i -A 5 -B 2 -E "work-runtime|androidx.startup|room-runtime|sqlite" /tmp/toprank-dependencies.txt || true
-          echo "===== FULL DEPENDENCY REPORT SAVED ====="
+
+          echo "===== WORKMANAGER DEPENDENCY ====="
+          ./gradlew :app:dependencyInsight --dependency work-runtime --configuration releaseRuntimeClasspath
+
+          echo "===== ROOM DEPENDENCY ====="
+          ./gradlew :app:dependencyInsight --dependency room-runtime --configuration releaseRuntimeClasspath
+
+          echo "===== STARTUP DEPENDENCY ====="
+          ./gradlew :app:dependencyInsight --dependency startup-runtime --configuration releaseRuntimeClasspath
 
       - name: Build Release APK
         run: flutter build apk --release
