@@ -1,3 +1,4 @@
+
 name: Build TOPRANK APK
 
 on:
@@ -109,7 +110,11 @@ jobs:
           if metadata.search(s):
               s = metadata.sub(admob_tag, s)
           else:
-              s = s.replace("</application>", "    " + admob_tag + "\n</application>", 1)
+              s = s.replace(
+                  "</application>",
+                  "    " + admob_tag + "\n</application>",
+                  1
+              )
 
           p.write_text(s)
           print("Notifications and AdMob App ID configured.")
@@ -164,6 +169,14 @@ jobs:
 
       - name: Install Dependencies
         run: flutter pub get
+
+      - name: Inspect WorkManager Dependencies
+        run: |
+          cd android
+          ./gradlew :app:dependencies --configuration releaseRuntimeClasspath > /tmp/toprank-dependencies.txt
+          echo "===== WORKMANAGER / ROOM / STARTUP / SQLITE ====="
+          grep -i -A 5 -B 2 -E "work-runtime|androidx.startup|room-runtime|sqlite" /tmp/toprank-dependencies.txt || true
+          echo "===== FULL DEPENDENCY REPORT SAVED ====="
 
       - name: Build Release APK
         run: flutter build apk --release
