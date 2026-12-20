@@ -165,6 +165,17 @@ jobs:
           }
           EOF
 
+      - name: Diagnose Release R8 Configuration
+        run: |
+          echo "========== APP BUILD GRADLE =========="
+          cat android/app/build.gradle.kts
+
+          echo "========== PROGUARD FILES =========="
+          find android/app -type f -iname '*proguard*' -print
+
+          echo "========== PROGUARD RULES =========="
+          find android/app -type f -iname '*proguard*' -exec sh -c 'echo "FILE: $1"; cat "$1"' _ {} \;
+
       - name: Disable Broken Release Lint Task
         run: |
           cat >> android/build.gradle.kts <<'EOF'
