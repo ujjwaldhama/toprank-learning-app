@@ -32,6 +32,11 @@ jobs:
           channel: stable
           cache: true
 
+      - name: Show Flutter and Dart Versions
+        run: |
+          flutter --version
+          dart --version
+
       - name: Backup TOPRANK Files
         run: |
           mkdir -p /tmp/toprank_backup
@@ -192,8 +197,36 @@ jobs:
           }
           EOF
 
-      - name: Install Dependencies
-        run: flutter pub get
+      - name: Install and Verify Dependencies
+        run: |
+          flutter clean
+          flutter pub get
+
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          config = Path(".dart_tool/package_config.json")
+
+          if not config.exists():
+              raise SystemExit("ERROR: package_config.json was not created.")
+
+          data = json.loads(config.read_text())
+          packages = {
+              package["name"]: package
+              for package in data.get("packages", [])
+          }
+
+          if "google_mobile_ads" not in packages:
+              raise SystemExit(
+                  "ERROR: google_mobile_ads is missing from package configuration."
+              )
+
+          print("SUCCESS: google_mobile_ads resolved.")
+          print("Package location:", packages["google_mobile_ads"]["rootUri"])
+          PY
+
+          flutter pub deps --style=compact
 
       - name: Verify WorkManager and Room Versions
         run: |
