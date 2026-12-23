@@ -2635,13 +2635,16 @@ class _RewardUnlockScreenState extends State<RewardUnlockScreen> {
 
   Future<void> watchNextAd() async {
     if (watching || loading || unlocked) return;
+
     setState(() => watching = true);
 
-    // The trusted SSV backend is the source of truth for reward count and
-    // access grants. The client callback alone never writes batchAccess.
+    // Server is the only trusted source for reward progress.
     final before = await progressRef.get();
-    final oldCount = (before.data()?['count'] as num?)?.toInt() ?? 0;
+    final oldCount =
+        (before.data()?['count'] as num?)?.toInt() ?? 0;
+
     final earned = await TopRankAds.showRewarded(widget.batchId);
+
     if (!mounted) return;
 
     if (!earned) {
@@ -2650,15 +2653,35 @@ class _RewardUnlockScreenState extends State<RewardUnlockScreen> {
       return;
     }
 
+    // Test ads must never grant production batch access.
+    if (admobUseTestAds) {
+      setState(() {
+        watching = false;
+        verifying = false;
+      });
+
+      message(
+        context,
+        'Test ad completed. Test mode does not unlock batches.',
+      );
+      return;
+    }
+
     setState(() => verifying = true);
+
     try {
-      final progressUpdate = progressRef.snapshots().firstWhere((snapshot) {
-        final count = (snapshot.data()?['count'] as num?)?.toInt() ?? 0;
+      final progressUpdate =
+          progressRef.snapshots().firstWhere((snapshot) {
+        final count =
+            (snapshot.data()?['count'] as num?)?.toInt() ?? 0;
         return count > oldCount;
       });
-      final accessUpdate = accessRef.snapshots().firstWhere((snapshot) {
+
+      final accessUpdate =
+          accessRef.snapshots().firstWhere((snapshot) {
         final data = snapshot.data() ?? <String, dynamic>{};
         final expiry = data['expiresAt'];
+
         return snapshot.exists &&
             data['source'] == 'rewarded_ads' &&
             expiry is Timestamp &&
@@ -2672,12 +2695,14 @@ class _RewardUnlockScreenState extends State<RewardUnlockScreen> {
       final access = await accessRef.get();
       final accessData = access.data() ?? <String, dynamic>{};
       final expiry = accessData['expiresAt'];
+
       final hasTemporaryAccess = access.exists &&
           accessData['source'] == 'rewarded_ads' &&
           expiry is Timestamp &&
           expiry.toDate().isAfter(DateTime.now());
 
       if (!mounted) return;
+
       if (hasTemporaryAccess) {
         setState(() {
           completedAds = 6;
@@ -2685,27 +2710,35 @@ class _RewardUnlockScreenState extends State<RewardUnlockScreen> {
           watching = false;
           verifying = false;
         });
+
         message(context, 'Batch unlocked for 6 hours!');
         openBatch();
       } else {
         final latest = await progressRef.get();
         if (!mounted) return;
-        final count = (latest.data()?['count'] as num?)?.toInt() ?? oldCount;
+
+        final count =
+            (latest.data()?['count'] as num?)?.toInt() ?? oldCount;
+
         setState(() {
           completedAds = count;
           watching = false;
           verifying = false;
         });
+
         message(context, 'Ad verified. $count/6 completed.');
       }
     } on TimeoutException {
       if (!mounted) return;
+
       await loadProgress();
       if (!mounted) return;
+
       setState(() {
         watching = false;
         verifying = false;
       });
+
       message(
         context,
         'Ad completed. Server verification is still pending. Please refresh shortly.',
@@ -2716,6 +2749,7 @@ class _RewardUnlockScreenState extends State<RewardUnlockScreen> {
           watching = false;
           verifying = false;
         });
+
         message(context, 'Reward verification could not be checked.');
       }
     }
