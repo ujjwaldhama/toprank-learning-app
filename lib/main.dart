@@ -141,6 +141,9 @@ class TopRankAds {
   static InterstitialAd? _interstitialAd;
   static bool _initializing = false;
 
+  // Temporary on-screen diagnostics for troubleshooting rewarded ads.
+  static String? lastRewardedError;
+
   static Future<void> initialize() async {
     if (_initializing) return;
     _initializing = true;
@@ -163,8 +166,12 @@ class TopRankAds {
   }
 
   static Future<bool> showRewarded(String batchId) async {
+    lastRewardedError = null;
     final user = FirebaseAuth.instance.currentUser;
-    if (user == null) return false;
+    if (user == null) {
+      lastRewardedError = 'No signed-in user was found.';
+      return false;
+    }
 
     final result = Completer<bool>();
     RewardedAd.load(
@@ -183,9 +190,15 @@ class TopRankAds {
           ad.fullScreenContentCallback = FullScreenContentCallback(
             onAdDismissedFullScreenContent: (shownAd) {
               shownAd.dispose();
-              if (!result.isCompleted) result.complete(false);
+              if (!result.isCompleted) {
+                lastRewardedError = 'Ad closed before a reward was earned.';
+                result.complete(false);
+              }
             },
             onAdFailedToShowFullScreenContent: (shownAd, error) {
+              lastRewardedError =
+                  'SHOW ERROR: code=${error.code}, domain=${error.domain}, message=${error.message}';
+              debugPrint('Rewarded ad failed to show: $lastRewardedError');
               shownAd.dispose();
               if (!result.isCompleted) result.complete(false);
             },
@@ -197,7 +210,9 @@ class TopRankAds {
           );
         },
         onAdFailedToLoad: (error) {
-          debugPrint('Rewarded ad failed to load: $error');
+          lastRewardedError =
+              'LOAD ERROR: code=${error.code}, domain=${error.domain}, message=${error.message}';
+          debugPrint('Rewarded ad failed to load: $lastRewardedError');
           if (!result.isCompleted) result.complete(false);
         },
       ),
@@ -205,7 +220,10 @@ class TopRankAds {
 
     return result.future.timeout(
       const Duration(seconds: 100),
-      onTimeout: () => false,
+      onTimeout: () {
+        lastRewardedError = 'TIMEOUT: The rewarded ad did not finish within 100 seconds.';
+        return false;
+      },
     );
   }
 
@@ -2649,7 +2667,11 @@ class _RewardUnlockScreenState extends State<RewardUnlockScreen> {
 
     if (!earned) {
       setState(() => watching = false);
-      message(context, 'Ad could not be completed. Please try again.');
+      message(
+        context,
+        TopRankAds.lastRewardedError ??
+            'Ad could not be completed. Please try again.',
+      );
       return;
     }
 
