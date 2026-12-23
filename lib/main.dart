@@ -117,7 +117,7 @@ final GlobalKey<NavigatorState> appNavigatorKey = GlobalKey<NavigatorState>();
 
 // AdMob IDs. Keep test mode ON while developing; switch only after testing
 // and after the rewarded SSV verification backend is configured.
-const bool admobUseTestAds = true;
+const bool admobUseTestAds = false;
 const String admobAppId = 'ca-app-pub-5659609052580285~6141732789';
 const String admobRewardedLiveId = 'ca-app-pub-5659609052580285/7270217283';
 const String admobInterstitialLiveId = 'ca-app-pub-5659609052580285/5510413055';
