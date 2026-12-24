@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -15,7 +14,6 @@ import 'package:timezone/data/latest.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
-import 'package:google_mobile_ads/google_mobile_ads.dart';
 
 const Color lime = Color(0xFFA3E635);
 const Color dark = Color(0xFF172015);
@@ -115,215 +113,10 @@ Future<String?> offerNotifyAllStudents(
 final db = FirebaseFirestore.instance;
 final GlobalKey<NavigatorState> appNavigatorKey = GlobalKey<NavigatorState>();
 
-// AdMob IDs. Keep test mode ON while developing; switch only after testing
-// and after the rewarded SSV verification backend is configured.
-const bool admobUseTestAds = false;
-const String admobAppId = 'ca-app-pub-5659609052580285~6141732789';
-const String admobRewardedLiveId = 'ca-app-pub-5659609052580285/7270217283';
-const String admobInterstitialLiveId = 'ca-app-pub-5659609052580285/5510413055';
-const String admobBannerLiveId = 'ca-app-pub-5659609052580285/8143994451';
-
-class TopRankAds {
-  static const String _testRewarded =
-      'ca-app-pub-3940256099942544/5224354917';
-  static const String _testInterstitial =
-      'ca-app-pub-3940256099942544/1033173712';
-  static const String _testBanner =
-      'ca-app-pub-3940256099942544/6300978111';
-
-  static String get rewardedUnitId =>
-      admobUseTestAds ? _testRewarded : admobRewardedLiveId;
-  static String get interstitialUnitId =>
-      admobUseTestAds ? _testInterstitial : admobInterstitialLiveId;
-  static String get bannerUnitId =>
-      admobUseTestAds ? _testBanner : admobBannerLiveId;
-
-  static InterstitialAd? _interstitialAd;
-  static bool _initializing = false;
-
-  // Temporary on-screen diagnostics for troubleshooting rewarded ads.
-  static String? lastRewardedError;
-
-  static Future<void> initialize() async {
-    if (_initializing) return;
-    _initializing = true;
-    try {
-      // TOPRANK is a student learning app. Limit ad content and disable
-      // personalized treatment for users under the age of consent.
-      await MobileAds.instance.updateRequestConfiguration(
-        RequestConfiguration(
-          maxAdContentRating: MaxAdContentRating.g,
-          ageRestrictedTreatment: AgeRestrictedTreatment.teen,
-        ),
-      );
-      await MobileAds.instance.initialize();
-      loadInterstitial();
-    } catch (e) {
-      debugPrint('AdMob initialization failed: $e');
-    } finally {
-      _initializing = false;
-    }
-  }
-
-  static Future<bool> showRewarded(String batchId) async {
-    lastRewardedError = null;
-    final user = FirebaseAuth.instance.currentUser;
-    if (user == null) {
-      lastRewardedError = 'No signed-in user was found.';
-      return false;
-    }
-
-    final result = Completer<bool>();
-    RewardedAd.load(
-      adUnitId: rewardedUnitId,
-      request: const AdRequest(),
-      rewardedAdLoadCallback: RewardedAdLoadCallback(
-        onAdLoaded: (ad) {
-          // SSV custom data lets the verification backend identify the user
-          // and batch. The backend callback still needs to be configured.
-          ad.setServerSideOptions(
-            ServerSideVerificationOptions(
-              userId: user.uid,
-              customData: batchId,
-            ),
-          );
-          ad.fullScreenContentCallback = FullScreenContentCallback(
-            onAdDismissedFullScreenContent: (shownAd) {
-              shownAd.dispose();
-              if (!result.isCompleted) {
-                lastRewardedError = 'Ad closed before a reward was earned.';
-                result.complete(false);
-              }
-            },
-            onAdFailedToShowFullScreenContent: (shownAd, error) {
-              lastRewardedError =
-                  'SHOW ERROR: code=${error.code}, domain=${error.domain}, message=${error.message}';
-              debugPrint('Rewarded ad failed to show: $lastRewardedError');
-              shownAd.dispose();
-              if (!result.isCompleted) result.complete(false);
-            },
-          );
-          ad.show(
-            onUserEarnedReward: (shownAd, reward) {
-              if (!result.isCompleted) result.complete(true);
-            },
-          );
-        },
-        onAdFailedToLoad: (error) {
-          lastRewardedError =
-              'LOAD ERROR: code=${error.code}, domain=${error.domain}, message=${error.message}';
-          debugPrint('Rewarded ad failed to load: $lastRewardedError');
-          if (!result.isCompleted) result.complete(false);
-        },
-      ),
-    );
-
-    return result.future.timeout(
-      const Duration(seconds: 100),
-      onTimeout: () {
-        lastRewardedError = 'TIMEOUT: The rewarded ad did not finish within 100 seconds.';
-        return false;
-      },
-    );
-  }
-
-  static void loadInterstitial() {
-    if (_interstitialAd != null) return;
-    InterstitialAd.load(
-      adUnitId: interstitialUnitId,
-      request: const AdRequest(),
-      adLoadCallback: InterstitialAdLoadCallback(
-        onAdLoaded: (ad) => _interstitialAd = ad,
-        onAdFailedToLoad: (error) {
-          debugPrint('Interstitial failed to load: $error');
-          _interstitialAd = null;
-        },
-      ),
-    );
-  }
-
-  // Interstitials are shown only after a batch screen closes, and no more
-  // often than once every 10 minutes. They never interrupt external videos.
-  static Future<void> showInterstitialAtNaturalBreak() async {
-    final prefs = await SharedPreferences.getInstance();
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final last = prefs.getInt('toprank_last_interstitial_ms') ?? 0;
-    if (now - last < const Duration(minutes: 10).inMilliseconds) return;
-
-    final ad = _interstitialAd;
-    if (ad == null) {
-      loadInterstitial();
-      return;
-    }
-
-    _interstitialAd = null;
-    await prefs.setInt('toprank_last_interstitial_ms', now);
-    ad.fullScreenContentCallback = FullScreenContentCallback(
-      onAdDismissedFullScreenContent: (shownAd) {
-        shownAd.dispose();
-        loadInterstitial();
-      },
-      onAdFailedToShowFullScreenContent: (shownAd, error) {
-        shownAd.dispose();
-        loadInterstitial();
-      },
-    );
-    ad.show();
-  }
-}
-
-class TopRankBannerAd extends StatefulWidget {
-  const TopRankBannerAd({super.key});
-
-  @override
-  State<TopRankBannerAd> createState() => _TopRankBannerAdState();
-}
-
-class _TopRankBannerAdState extends State<TopRankBannerAd> {
-  BannerAd? _banner;
-  bool _loaded = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _banner = BannerAd(
-      adUnitId: TopRankAds.bannerUnitId,
-      size: AdSize.banner,
-      request: const AdRequest(),
-      listener: BannerAdListener(
-        onAdLoaded: (ad) {
-          if (mounted) setState(() => _loaded = true);
-        },
-        onAdFailedToLoad: (ad, error) {
-          ad.dispose();
-          if (mounted) setState(() => _loaded = false);
-        },
-      ),
-    )..load();
-  }
-
-  @override
-  void dispose() {
-    _banner?.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (!_loaded || _banner == null) return const SizedBox.shrink();
-    return SizedBox(
-      width: _banner!.size.width.toDouble(),
-      height: _banner!.size.height.toDouble(),
-      child: AdWidget(ad: _banner!),
-    );
-  }
-}
-
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp();
   await TopRankNotifications.initialize();
-  await TopRankAds.initialize();
   runApp(const TopRankApp());
 }
 
@@ -2360,30 +2153,15 @@ class _HomeScreenState extends State<HomeScreen> {
         ],
       ),
       body: pages[index],
-      bottomNavigationBar: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const TopRankBannerAd(),
-          BottomNavigationBar(
+      bottomNavigationBar: BottomNavigationBar(
         currentIndex: index,
         selectedItemColor: green,
         unselectedItemColor: secondaryText,
         onTap: (value) => setState(() => index = value),
         items: const [
-          BottomNavigationBarItem(
-            icon: Icon(Icons.home),
-            label: 'Home',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.explore),
-            label: 'Explore',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.menu_book),
-            label: 'My Batches',
-          ),
-        ],
-          ),
+          BottomNavigationBarItem(icon: Icon(Icons.home), label: 'Home'),
+          BottomNavigationBarItem(icon: Icon(Icons.explore), label: 'Explore'),
+          BottomNavigationBarItem(icon: Icon(Icons.menu_book), label: 'My Batches'),
         ],
       ),
     );
@@ -2531,26 +2309,21 @@ class ExploreBatchesScreen extends StatelessWidget {
                               const LinearProgressIndicator()
                             else
                               primaryButton(
-                                text: hasAccess
-                                    ? 'OPEN BATCH'
-                                    : 'UNLOCK WITH 6 ADS',
-                                onPressed: () {
-                                  Navigator.push(
-                                    context,
-                                    MaterialPageRoute(
-                                      builder: (_) => hasAccess
-                                          ? StudentBatchContentScreen(
-                                              batchId: doc.id,
-                                              batchName: name,
-                                            )
-                                          : RewardUnlockScreen(
+                                text: hasAccess ? 'OPEN BATCH' : 'ACCESS REQUIRED',
+                                onPressed: hasAccess
+                                    ? () => Navigator.push(
+                                          context,
+                                          MaterialPageRoute(
+                                            builder: (_) => StudentBatchContentScreen(
                                               batchId: doc.id,
                                               batchName: name,
                                             ),
-                                    ),
-                                  ).then((_) =>
-                                      TopRankAds.showInterstitialAtNaturalBreak());
-                                },
+                                          ),
+                                        )
+                                    : () => message(
+                                          context,
+                                          'Please contact the admin to get access to this batch.',
+                                        ),
                               ),
                           ],
                         ),
@@ -2563,277 +2336,6 @@ class ExploreBatchesScreen extends StatelessWidget {
           }).toList(),
         );
       },
-    );
-  }
-}
-
-// REWARDED-AD BATCH UNLOCK
-
-class RewardUnlockScreen extends StatefulWidget {
-  final String batchId;
-  final String batchName;
-
-  const RewardUnlockScreen({
-    super.key,
-    required this.batchId,
-    required this.batchName,
-  });
-
-  @override
-  State<RewardUnlockScreen> createState() => _RewardUnlockScreenState();
-}
-
-class _RewardUnlockScreenState extends State<RewardUnlockScreen> {
-  int completedAds = 0;
-  bool loading = true;
-  bool watching = false;
-  bool verifying = false;
-  bool unlocked = false;
-
-  String get uid => FirebaseAuth.instance.currentUser!.uid;
-  DocumentReference<Map<String, dynamic>> get progressRef => db
-      .collection('users')
-      .doc(uid)
-      .collection('adProgress')
-      .doc(widget.batchId);
-  DocumentReference<Map<String, dynamic>> get accessRef => db
-      .collection('users')
-      .doc(uid)
-      .collection('batchAccess')
-      .doc(widget.batchId);
-
-  @override
-  void initState() {
-    super.initState();
-    loadProgress();
-  }
-
-  Future<void> loadProgress() async {
-    try {
-      final access = await accessRef.get();
-      final accessData = access.data() ?? {};
-      final expiry = accessData['expiresAt'];
-      final source = accessData['source'];
-      final validAccess = access.exists &&
-          (source == 'admin' ||
-              (source == 'rewarded_ads' &&
-                  expiry is Timestamp &&
-                  expiry.toDate().isAfter(DateTime.now())));
-      if (validAccess) {
-        if (mounted) openBatch();
-        return;
-      }
-      final progress = await progressRef.get();
-      if (mounted) {
-        setState(() {
-          completedAds = (progress.data()?['count'] as num?)?.toInt() ?? 0;
-          loading = false;
-        });
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() => loading = false);
-        message(context, 'Could not load ad progress. Please try again.');
-      }
-    }
-  }
-
-  void openBatch() {
-    if (!mounted) return;
-    Navigator.pushReplacement(
-      context,
-      MaterialPageRoute(
-        builder: (_) => StudentBatchContentScreen(
-          batchId: widget.batchId,
-          batchName: widget.batchName,
-        ),
-      ),
-    );
-  }
-
-  Future<void> watchNextAd() async {
-    if (watching || loading || unlocked) return;
-
-    setState(() => watching = true);
-
-    // Server is the only trusted source for reward progress.
-    final before = await progressRef.get();
-    final oldCount =
-        (before.data()?['count'] as num?)?.toInt() ?? 0;
-
-    final earned = await TopRankAds.showRewarded(widget.batchId);
-
-    if (!mounted) return;
-
-    if (!earned) {
-      setState(() => watching = false);
-      message(
-        context,
-        TopRankAds.lastRewardedError ??
-            'Ad could not be completed. Please try again.',
-      );
-      return;
-    }
-
-    // Test ads must never grant production batch access.
-    if (admobUseTestAds) {
-      setState(() {
-        watching = false;
-        verifying = false;
-      });
-
-      message(
-        context,
-        'Test ad completed. Test mode does not unlock batches.',
-      );
-      return;
-    }
-
-    setState(() => verifying = true);
-
-    try {
-      final progressUpdate =
-          progressRef.snapshots().firstWhere((snapshot) {
-        final count =
-            (snapshot.data()?['count'] as num?)?.toInt() ?? 0;
-        return count > oldCount;
-      });
-
-      final accessUpdate =
-          accessRef.snapshots().firstWhere((snapshot) {
-        final data = snapshot.data() ?? <String, dynamic>{};
-        final expiry = data['expiresAt'];
-
-        return snapshot.exists &&
-            data['source'] == 'rewarded_ads' &&
-            expiry is Timestamp &&
-            expiry.toDate().isAfter(DateTime.now());
-      });
-
-      await Future.any([progressUpdate, accessUpdate]).timeout(
-        const Duration(seconds: 120),
-      );
-
-      final access = await accessRef.get();
-      final accessData = access.data() ?? <String, dynamic>{};
-      final expiry = accessData['expiresAt'];
-
-      final hasTemporaryAccess = access.exists &&
-          accessData['source'] == 'rewarded_ads' &&
-          expiry is Timestamp &&
-          expiry.toDate().isAfter(DateTime.now());
-
-      if (!mounted) return;
-
-      if (hasTemporaryAccess) {
-        setState(() {
-          completedAds = 6;
-          unlocked = true;
-          watching = false;
-          verifying = false;
-        });
-
-        message(context, 'Batch unlocked for 6 hours!');
-        openBatch();
-      } else {
-        final latest = await progressRef.get();
-        if (!mounted) return;
-
-        final count =
-            (latest.data()?['count'] as num?)?.toInt() ?? oldCount;
-
-        setState(() {
-          completedAds = count;
-          watching = false;
-          verifying = false;
-        });
-
-        message(context, 'Ad verified. $count/6 completed.');
-      }
-    } on TimeoutException {
-      if (!mounted) return;
-
-      await loadProgress();
-      if (!mounted) return;
-
-      setState(() {
-        watching = false;
-        verifying = false;
-      });
-
-      message(
-        context,
-        'Ad completed. Server verification is still pending. Please refresh shortly.',
-      );
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          watching = false;
-          verifying = false;
-        });
-
-        message(context, 'Reward verification could not be checked.');
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('Unlock Batch')),
-      body: loading
-          ? const Center(child: CircularProgressIndicator())
-          : Padding(
-              padding: const EdgeInsets.all(24),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const Icon(Icons.lock_open_rounded, size: 62, color: green),
-                  const SizedBox(height: 18),
-                  Text(
-                    widget.batchName,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      fontSize: 22,
-                      fontWeight: FontWeight.bold,
-                      color: dark,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  const Text(
-                    'Complete 6 rewarded ads to unlock this batch for 6 hours.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: secondaryText),
-                  ),
-                  const SizedBox(height: 24),
-                  Text(
-                    '$completedAds / 6 ads completed',
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  LinearProgressIndicator(value: completedAds / 6),
-                  const SizedBox(height: 24),
-                  primaryButton(
-                    text: verifying
-                        ? 'VERIFYING REWARD...'
-                        : (watching ? 'LOADING AD...' : 'WATCH NEXT REWARDED AD'),
-                    loading: watching || verifying,
-                    onPressed: watching || verifying ? null : watchNextAd,
-                  ),
-                  const SizedBox(height: 12),
-                  const Text(
-                    'You can stop anytime. Only completed rewarded ads count.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 12, color: secondaryText),
-                  ),
-                ],
-              ),
-            ),
     );
   }
 }
@@ -3178,7 +2680,7 @@ class MyBatchesScreen extends StatelessWidget {
         }).toList();
         if (docs.isEmpty) {
           return const Center(
-            child: Text('No active batches. Explore a batch to unlock it.'),
+            child: Text('No active batches. Contact the admin to get access.'),
           );
         }
 
@@ -3223,8 +2725,7 @@ class MyBatchesScreen extends StatelessWidget {
                           batchName: name,
                         ),
                       ),
-                    ).then((_) =>
-                        TopRankAds.showInterstitialAtNaturalBreak()),
+                    ),
                   ),
                 );
               },
