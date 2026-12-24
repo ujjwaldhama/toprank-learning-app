@@ -480,7 +480,9 @@ class AuthGate extends StatelessWidget {
 
             final role = profile.data!.data()?['role'];
             if (role == 'admin') return const AdminDashboard();
-            if (role == 'student') return const HomeScreen();
+            if (role == 'student') {
+              return StudentHomeWithWelcomePopup(userId: user.uid);
+            }
 
             return const ProblemScreen(text: 'Invalid account role.');
           },
@@ -521,6 +523,279 @@ class ProblemScreen extends StatelessWidget {
               ElevatedButton(
                 onPressed: () => FirebaseAuth.instance.signOut(),
                 child: const Text('LOGOUT'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// STUDENT LOGIN WELCOME POPUP
+class StudentHomeWithWelcomePopup extends StatefulWidget {
+  final String userId;
+
+  const StudentHomeWithWelcomePopup({super.key, required this.userId});
+
+  @override
+  State<StudentHomeWithWelcomePopup> createState() =>
+      _StudentHomeWithWelcomePopupState();
+}
+
+class _StudentHomeWithWelcomePopupState
+    extends State<StudentHomeWithWelcomePopup> {
+  bool _shown = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _showWelcomePopup());
+  }
+
+  Future<void> _showWelcomePopup() async {
+    if (_shown || !mounted) return;
+    _shown = true;
+
+    final prefs = await SharedPreferences.getInstance();
+    final hidePermanently =
+        prefs.getBool('toprank_instagram_popup_hidden_${widget.userId}') ??
+            false;
+    if (hidePermanently || !mounted) return;
+
+    final dontShowAgain = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => const _TopRankInstagramDialog(),
+    );
+
+    if (dontShowAgain == true) {
+      await prefs.setBool(
+        'toprank_instagram_popup_hidden_${widget.userId}',
+        true,
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => const HomeScreen();
+}
+
+class _TopRankInstagramDialog extends StatefulWidget {
+  const _TopRankInstagramDialog();
+
+  @override
+  State<_TopRankInstagramDialog> createState() =>
+      _TopRankInstagramDialogState();
+}
+
+class _TopRankInstagramDialogState extends State<_TopRankInstagramDialog> {
+  bool _dontShowAgain = false;
+
+  static const String _instagramUrl = 'https://www.instagram.com/uzix_apks/';
+
+  Future<void> _joinUs() async {
+    Navigator.of(context).pop(_dontShowAgain);
+    final uri = Uri.parse(_instagramUrl);
+    try {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } catch (_) {}
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 22, vertical: 24),
+      child: Container(
+        padding: const EdgeInsets.all(18),
+        decoration: BoxDecoration(
+          gradient: const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Color(0xFF2196F3), Color(0xFF16C7E8)],
+          ),
+          borderRadius: BorderRadius.circular(28),
+          boxShadow: const [
+            BoxShadow(
+              color: Color(0x55000000),
+              blurRadius: 22,
+              offset: Offset(0, 10),
+            ),
+          ],
+        ),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 18,
+                ),
+                decoration: BoxDecoration(
+                  border: Border.all(color: Colors.white70, width: 1.5),
+                  borderRadius: BorderRadius.circular(22),
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      height: 66,
+                      width: 66,
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(18),
+                      ),
+                      child: const Icon(
+                        Icons.school_rounded,
+                        color: Color(0xFF1688D4),
+                        size: 42,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Container(width: 2, height: 58, color: Colors.white70),
+                    const SizedBox(width: 12),
+                    const Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'TOPRANK',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 25,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: 1,
+                            ),
+                          ),
+                          Text(
+                            'Learn Smart. Rank Higher.',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 13,
+                              fontStyle: FontStyle.italic,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.fromLTRB(16, 20, 16, 20),
+                decoration: BoxDecoration(
+                  border: Border.all(color: Colors.white70, width: 1.5),
+                  borderRadius: BorderRadius.circular(22),
+                ),
+                child: const Column(
+                  children: [
+                    Text(
+                      'Stay Connected With TOPRANK!',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 21,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    SizedBox(height: 12),
+                    Text(
+                      'Get the latest updates, study resources and announcements. Follow us on Instagram.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 16,
+                        height: 1.4,
+                      ),
+                    ),
+                    SizedBox(height: 10),
+                    Text(
+                      '@uzix_apks',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                decoration: BoxDecoration(
+                  color: const Color(0x33204B70),
+                  borderRadius: BorderRadius.circular(18),
+                ),
+                child: SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: _dontShowAgain,
+                  onChanged: (value) =>
+                      setState(() => _dontShowAgain = value),
+                  activeColor: Colors.white,
+                  activeTrackColor: const Color(0xFF126CA8),
+                  inactiveThumbColor: Colors.white,
+                  inactiveTrackColor: Colors.white38,
+                  title: const Text(
+                    "Don't show again",
+                    style: TextStyle(color: Colors.white, fontSize: 15),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: ElevatedButton(
+                      onPressed: () =>
+                          Navigator.of(context).pop(_dontShowAgain),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF168FE5),
+                        foregroundColor: Colors.white,
+                        elevation: 3,
+                        padding: const EdgeInsets.symmetric(vertical: 15),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                      ),
+                      child: const Text(
+                        'CLOSE',
+                        style: TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: ElevatedButton.icon(
+                      onPressed: _joinUs,
+                      icon: const Icon(Icons.camera_alt_outlined, size: 19),
+                      label: const Text(
+                        'JOIN US',
+                        style: TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF168FE5),
+                        foregroundColor: Colors.white,
+                        elevation: 3,
+                        padding: const EdgeInsets.symmetric(vertical: 15),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
