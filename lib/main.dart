@@ -2539,6 +2539,7 @@ class ExploreBatchesScreen extends StatelessWidget {
                 final source = accessData['source'];
                 final hasAccess = access.data?.exists == true &&
                     (source == 'admin' ||
+                        source == 'self' ||
                         (source == 'rewarded_ads' &&
                             expiry is Timestamp &&
                             expiry.toDate().isAfter(DateTime.now())));
@@ -2584,21 +2585,47 @@ class ExploreBatchesScreen extends StatelessWidget {
                               const LinearProgressIndicator()
                             else
                               primaryButton(
-                                text: hasAccess ? 'OPEN BATCH' : 'ACCESS REQUIRED',
-                                onPressed: hasAccess
-                                    ? () => Navigator.push(
-                                          context,
-                                          MaterialPageRoute(
-                                            builder: (_) => StudentBatchContentScreen(
-                                              batchId: doc.id,
-                                              batchName: name,
-                                            ),
-                                          ),
-                                        )
-                                    : () => message(
-                                          context,
-                                          'Please contact the admin to get access to this batch.',
-                                        ),
+                                text: hasAccess
+                                    ? 'ADDED TO MY BATCHES'
+                                    : 'ACCESS BATCH',
+                                onPressed: () async {
+                                  if (hasAccess) {
+                                    message(
+                                      context,
+                                      'This batch is already in My Batches.',
+                                    );
+                                    return;
+                                  }
+
+                                  try {
+                                    await db
+                                        .collection('users')
+                                        .doc(uid)
+                                        .collection('batchAccess')
+                                        .doc(doc.id)
+                                        .set({
+                                      'batchId': doc.id,
+                                      'batchName': name,
+                                      'grantedAt': FieldValue.serverTimestamp(),
+                                      'grantedBy': uid,
+                                      'source': 'self',
+                                    });
+
+                                    if (context.mounted) {
+                                      message(
+                                        context,
+                                        'Batch added to My Batches.',
+                                      );
+                                    }
+                                  } catch (e) {
+                                    if (context.mounted) {
+                                      message(
+                                        context,
+                                        'Could not add batch: $e',
+                                      );
+                                    }
+                                  }
+                                },
                               ),
                           ],
                         ),
@@ -2949,6 +2976,7 @@ class MyBatchesScreen extends StatelessWidget {
           final source = data['source'];
           final expiry = data['expiresAt'];
           return source == 'admin' ||
+              source == 'self' ||
               (source == 'rewarded_ads' &&
                   expiry is Timestamp &&
                   expiry.toDate().isAfter(DateTime.now()));
@@ -3050,6 +3078,7 @@ class StudentBatchContentScreen extends StatelessWidget {
         final source = accessData['source'];
         final validAccess = access.data?.exists == true &&
             (source == 'admin' ||
+                source == 'self' ||
                 (source == 'rewarded_ads' &&
                     expiry is Timestamp &&
                     expiry.toDate().isAfter(DateTime.now())));
