@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -1232,6 +1233,17 @@ class AdminDashboard extends StatelessWidget {
             ),
           ),
           AdminTile(
+            icon: Icons.photo_library,
+            title: 'Manage Home Thumbnails',
+            subtitle: 'Add, view and delete Home screen banners',
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => const ManageHomeBannersScreen(),
+              ),
+            ),
+          ),
+          AdminTile(
             icon: Icons.folder,
             title: 'Manage Folders & Content',
             subtitle: 'Manage folders, videos, PDFs and links',
@@ -2453,6 +2465,8 @@ class StudentWelcome extends StatelessWidget {
     return ListView(
       padding: const EdgeInsets.all(20),
       children: [
+        const HomeBannerCarousel(),
+        const SizedBox(height: 12),
         Container(
           padding: const EdgeInsets.all(22),
           decoration: BoxDecoration(
@@ -2489,6 +2503,354 @@ class StudentWelcome extends StatelessWidget {
           style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
         ),
         const SizedBox(height: 18),
+      ],
+    );
+  }
+}
+
+// HOME FEATURED THUMBNAILS
+
+class HomeBannerCarousel extends StatefulWidget {
+  const HomeBannerCarousel({super.key});
+
+  @override
+  State<HomeBannerCarousel> createState() => _HomeBannerCarouselState();
+}
+
+class _HomeBannerCarouselState extends State<HomeBannerCarousel> {
+  final PageController _controller = PageController();
+  Timer? _timer;
+  int _page = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(seconds: 6), (_) {
+      if (!mounted || !_controller.hasClients) return;
+      _page++;
+      _controller.animateToPage(
+        _page,
+        duration: const Duration(milliseconds: 450),
+        curve: Curves.easeInOut,
+      );
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      stream: db.collection('homeBanners').orderBy('createdAt').snapshots(),
+      builder: (context, snapshot) {
+        if (snapshot.hasError || !snapshot.hasData ||
+            snapshot.data!.docs.isEmpty) {
+          return const SizedBox.shrink();
+        }
+
+        final banners = snapshot.data!.docs;
+        return SizedBox(
+          height: 168,
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(18),
+            child: PageView.builder(
+              controller: _controller,
+              itemCount: null,
+              onPageChanged: (value) => _page = value,
+              itemBuilder: (context, index) {
+                final data = banners[index % banners.length].data();
+                final imageUrl = data['imageUrl']?.toString() ?? '';
+                final linkUrl = data['linkUrl']?.toString() ?? '';
+                final title = data['title']?.toString() ?? '';
+
+                return Material(
+                  color: lightGreen,
+                  child: InkWell(
+                    onTap: () => openResourceLink(context, linkUrl),
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        Image.network(
+                          imageUrl,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, __, ___) => const Center(
+                            child: Icon(Icons.broken_image_outlined,
+                                color: green, size: 38),
+                          ),
+                        ),
+                        if (title.trim().isNotEmpty)
+                          Positioned(
+                            left: 0,
+                            right: 0,
+                            bottom: 0,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 14, vertical: 10),
+                              color: Colors.black.withValues(alpha: 0.55),
+                              child: Text(
+                                title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class ManageHomeBannersScreen extends StatelessWidget {
+  const ManageHomeBannersScreen({super.key});
+
+  Future<void> _addBanner(BuildContext context) async {
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (_) => const HomeBannerEditorDialog(),
+    );
+    if (result == true && context.mounted) {
+      message(context, 'Home thumbnail added successfully.');
+    }
+  }
+
+  Future<void> _deleteBanner(
+    BuildContext context,
+    String id,
+    String title,
+  ) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Delete Thumbnail?'),
+        content: Text('Delete "${title.isEmpty ? 'this thumbnail' : title}" from Home?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('CANCEL'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('DELETE'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+
+    try {
+      await db.collection('homeBanners').doc(id).delete();
+      if (context.mounted) message(context, 'Thumbnail removed from Home.');
+    } catch (e) {
+      if (context.mounted) message(context, 'Delete failed: $e');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Manage Home Thumbnails')),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: () => _addBanner(context),
+        backgroundColor: lime,
+        foregroundColor: dark,
+        icon: const Icon(Icons.add_photo_alternate_outlined),
+        label: const Text('ADD THUMBNAIL'),
+      ),
+      body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+        stream: db.collection('homeBanners').orderBy('createdAt').snapshots(),
+        builder: (context, snapshot) {
+          if (snapshot.hasError) {
+            return const Center(child: Text('Could not load thumbnails.'));
+          }
+          if (!snapshot.hasData) {
+            return const Center(child: CircularProgressIndicator());
+          }
+
+          final docs = snapshot.data!.docs;
+          if (docs.isEmpty) {
+            return const Center(
+              child: Text('No Home thumbnails yet. Tap ADD THUMBNAIL.'),
+            );
+          }
+
+          return ListView.separated(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 90),
+            itemCount: docs.length,
+            separatorBuilder: (_, __) => const SizedBox(height: 12),
+            itemBuilder: (context, index) {
+              final doc = docs[index];
+              final data = doc.data();
+              final title = data['title']?.toString() ?? '';
+              return Card(
+                clipBehavior: Clip.antiAlias,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    AspectRatio(
+                      aspectRatio: 16 / 9,
+                      child: Image.network(
+                        data['imageUrl']?.toString() ?? '',
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, __, ___) => const Center(
+                          child: Icon(Icons.broken_image_outlined),
+                        ),
+                      ),
+                    ),
+                    ListTile(
+                      title: Text(title.isEmpty ? 'Untitled thumbnail' : title),
+                      subtitle: Text(
+                        data['linkUrl']?.toString() ?? '',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      trailing: IconButton(
+                        tooltip: 'Delete thumbnail',
+                        onPressed: () =>
+                            _deleteBanner(context, doc.id, title),
+                        icon: const Icon(Icons.delete_outline,
+                            color: Colors.red),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            },
+          );
+        },
+      ),
+    );
+  }
+}
+
+class HomeBannerEditorDialog extends StatefulWidget {
+  const HomeBannerEditorDialog({super.key});
+
+  @override
+  State<HomeBannerEditorDialog> createState() => _HomeBannerEditorDialogState();
+}
+
+class _HomeBannerEditorDialogState extends State<HomeBannerEditorDialog> {
+  final _titleController = TextEditingController();
+  final _linkController = TextEditingController();
+  XFile? _image;
+  bool _saving = false;
+
+  @override
+  void dispose() {
+    _titleController.dispose();
+    _linkController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickImage() async {
+    final picked = await chooseImage(context);
+    if (picked != null && mounted) setState(() => _image = picked);
+  }
+
+  Future<void> _save() async {
+    final link = _linkController.text.trim();
+    final uri = Uri.tryParse(link);
+    if (_image == null) {
+      message(context, 'Please select a thumbnail image.');
+      return;
+    }
+    if (uri == null ||
+        !(uri.scheme == 'https' || uri.scheme == 'http') ||
+        uri.host.isEmpty) {
+      message(context, 'Please enter a valid http or https link.');
+      return;
+    }
+
+    setState(() => _saving = true);
+    try {
+      final imageUrl = await uploadSelectedImage(_image!);
+      final user = FirebaseAuth.instance.currentUser;
+      if (user == null) throw Exception('Please login again.');
+
+      await db.collection('homeBanners').add({
+        'title': _titleController.text.trim(),
+        'imageUrl': imageUrl,
+        'linkUrl': link,
+        'createdAt': FieldValue.serverTimestamp(),
+        'createdBy': user.uid,
+      });
+
+      if (mounted) Navigator.pop(context, true);
+    } catch (e) {
+      if (mounted) {
+        message(context, 'Could not add thumbnail: ${e.toString()}');
+        setState(() => _saving = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Add Home Thumbnail'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            OutlinedButton.icon(
+              onPressed: _saving ? null : _pickImage,
+              icon: const Icon(Icons.image_outlined),
+              label: Text(_image == null ? 'CHOOSE IMAGE' : _image!.name),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _titleController,
+              decoration: decoration('Title (optional)', Icons.title),
+              textCapitalization: TextCapitalization.sentences,
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _linkController,
+              decoration: decoration('Destination URL', Icons.link),
+              keyboardType: TextInputType.url,
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.pop(context, false),
+          child: const Text('CANCEL'),
+        ),
+        ElevatedButton(
+          onPressed: _saving ? null : _save,
+          style: ElevatedButton.styleFrom(
+            backgroundColor: lime,
+            foregroundColor: dark,
+          ),
+          child: _saving
+              ? const SizedBox(
+                  height: 18,
+                  width: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Text('SAVE'),
+        ),
       ],
     );
   }
