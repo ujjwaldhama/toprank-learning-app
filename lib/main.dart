@@ -2902,6 +2902,7 @@ class ExploreBatchesScreen extends StatelessWidget {
                 final hasAccess = access.data?.exists == true &&
                     (source == 'admin' ||
                         source == 'self' ||
+                        source == 'payment' ||
                         (source == 'rewarded_ads' &&
                             expiry is Timestamp &&
                             expiry.toDate().isAfter(DateTime.now())));
@@ -3339,6 +3340,7 @@ class MyBatchesScreen extends StatelessWidget {
           final expiry = data['expiresAt'];
           return source == 'admin' ||
               source == 'self' ||
+              source == 'payment' ||
               (source == 'rewarded_ads' &&
                   expiry is Timestamp &&
                   expiry.toDate().isAfter(DateTime.now()));
@@ -3441,6 +3443,7 @@ class StudentBatchContentScreen extends StatelessWidget {
         final validAccess = access.data?.exists == true &&
             (source == 'admin' ||
                 source == 'self' ||
+                source == 'payment' ||
                 (source == 'rewarded_ads' &&
                     expiry is Timestamp &&
                     expiry.toDate().isAfter(DateTime.now())));
