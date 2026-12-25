@@ -2948,7 +2948,7 @@ class ExploreBatchesScreen extends StatelessWidget {
                         style: OutlinedButton.styleFrom(foregroundColor: const Color(0xFF2563EB),
                           side: const BorderSide(color: Color(0xFF2563EB)), padding: const EdgeInsets.symmetric(vertical: 13)),
                         onPressed: () => Navigator.push(context, MaterialPageRoute(
-                          builder: (_) => StudentBatchContentScreen(batchId: doc.id, batchName: name, previewOnly: true)),
+                          builder: (_) => StudentBatchContentScreen(batchId: doc.id, batchName: name, previewOnly: true))),
                         child: const Text('STUDY', style: TextStyle(fontWeight: FontWeight.bold)))),
                       const SizedBox(width: 10),
                       Expanded(child: ElevatedButton(
