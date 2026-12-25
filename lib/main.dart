@@ -1566,6 +1566,8 @@ class BatchEditorDialog extends StatefulWidget {
 class _BatchEditorDialogState extends State<BatchEditorDialog> {
   late final TextEditingController name;
   late final TextEditingController description;
+  DateTime? startDate;
+  DateTime? endDate;
 
   XFile? image;
   String? imageUrl;
@@ -1583,6 +1585,9 @@ class _BatchEditorDialogState extends State<BatchEditorDialog> {
     description =
         TextEditingController(text: data['description']?.toString() ?? '');
     imageUrl = data['thumbnailUrl']?.toString();
+    final savedStart = data['startDate']; final savedEnd = data['endDate'];
+    startDate = savedStart is Timestamp ? savedStart.toDate() : (savedStart is DateTime ? savedStart : null);
+    endDate = savedEnd is Timestamp ? savedEnd.toDate() : (savedEnd is DateTime ? savedEnd : null);
     active = data['isActive'] != false;
   }
 
@@ -1592,6 +1597,19 @@ class _BatchEditorDialogState extends State<BatchEditorDialog> {
     description.dispose();
     super.dispose();
   }
+
+  Future<void> chooseBatchDate(bool isStart) async {
+    final current = isStart ? startDate : endDate;
+    final picked = await showDatePicker(context: context, initialDate: current ?? DateTime.now(),
+      firstDate: DateTime(2020), lastDate: DateTime(2100));
+    if (picked != null && mounted) setState(() {
+      if (isStart) { startDate = picked; if (endDate != null && endDate!.isBefore(picked)) endDate = null; }
+      else { endDate = picked; }
+    });
+  }
+
+  String displayBatchDate(DateTime? date) => date == null ? 'Select date' :
+    '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year}';
 
   Future<void> pick() async {
     final picked = await chooseImage(context);
@@ -1623,6 +1641,8 @@ class _BatchEditorDialogState extends State<BatchEditorDialog> {
         'description': description.text.trim(),
         'isActive': active,
         'thumbnailUrl': url,
+        'startDate': startDate == null ? null : Timestamp.fromDate(startDate!),
+        'endDate': endDate == null ? null : Timestamp.fromDate(endDate!),
         'updatedAt': FieldValue.serverTimestamp(),
       };
 
@@ -1675,6 +1695,20 @@ class _BatchEditorDialogState extends State<BatchEditorDialog> {
               maxLines: 3,
               decoration: decoration('Description', Icons.description),
             ),
+            const SizedBox(height: 12),
+            Row(children: [
+              Expanded(child: OutlinedButton.icon(
+                onPressed: saving ? null : () => chooseBatchDate(true),
+                icon: const Icon(Icons.calendar_today),
+                label: Text('Start: ${displayBatchDate(startDate)}'),
+              )),
+              const SizedBox(width: 8),
+              Expanded(child: OutlinedButton.icon(
+                onPressed: saving ? null : () => chooseBatchDate(false),
+                icon: const Icon(Icons.event),
+                label: Text('End: ${displayBatchDate(endDate)}'),
+              )),
+            ]),
             const SizedBox(height: 15),
             const Align(
               alignment: Alignment.centerLeft,
@@ -2861,145 +2895,83 @@ class _HomeBannerEditorDialogState extends State<HomeBannerEditorDialog> {
 class ExploreBatchesScreen extends StatelessWidget {
   const ExploreBatchesScreen({super.key});
 
+  String _date(dynamic value) {
+    final d = value is Timestamp ? value.toDate() : value is DateTime ? value : null;
+    if (d == null) return 'Not set';
+    return '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year}';
+  }
+
   @override
   Widget build(BuildContext context) {
     final uid = FirebaseAuth.instance.currentUser!.uid;
-
     return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-      stream: db
-          .collection('batches')
-          .where('isActive', isEqualTo: true)
-          .snapshots(),
+      stream: db.collection('batches').where('isActive', isEqualTo: true).snapshots(),
       builder: (context, snapshot) {
-        if (snapshot.hasError) {
-          return const Center(child: Text('Could not load batches.'));
-        }
-        if (!snapshot.hasData) {
-          return const Center(child: CircularProgressIndicator());
-        }
-
+        if (snapshot.hasError) return const Center(child: Text('Could not load batches.'));
+        if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
         final docs = snapshot.data!.docs;
-        if (docs.isEmpty) {
-          return const Center(child: Text('No batches available right now.'));
-        }
-
-        return ListView(
-          padding: const EdgeInsets.all(16),
-          children: docs.map((doc) {
-            final data = doc.data();
-
-            return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-              stream: db
-                  .collection('users')
-                  .doc(uid)
-                  .collection('batchAccess')
-                  .doc(doc.id)
-                  .snapshots(),
-              builder: (context, access) {
-                final accessData = access.data?.data() ?? <String, dynamic>{};
-                final expiry = accessData['expiresAt'];
-                final source = accessData['source'];
-                final hasAccess = access.data?.exists == true &&
-                    (source == 'admin' ||
-                        source == 'self' ||
-                        source == 'payment' ||
-                        (source == 'rewarded_ads' &&
-                            expiry is Timestamp &&
-                            expiry.toDate().isAfter(DateTime.now())));
-                final name = data['name']?.toString() ?? 'Batch';
-                final image = data['thumbnailUrl']?.toString() ?? '';
-
-                return Card(
-                  margin: const EdgeInsets.only(bottom: 16),
-                  clipBehavior: Clip.antiAlias,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (image.isNotEmpty)
-                        Image.network(
-                          image,
-                          height: 160,
-                          width: double.infinity,
-                          fit: BoxFit.cover,
-                          errorBuilder: (_, __, ___) => batchPlaceholder(),
-                        )
-                      else
-                        batchPlaceholder(),
-                      Padding(
-                        padding: const EdgeInsets.all(15),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              name,
-                              style: const TextStyle(
-                                fontSize: 19,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              data['description']?.toString() ?? '',
-                              style: const TextStyle(color: secondaryText),
-                            ),
-                            const SizedBox(height: 12),
-                            if (access.connectionState ==
-                                ConnectionState.waiting)
-                              const LinearProgressIndicator()
-                            else
-                              primaryButton(
-                                text: hasAccess
-                                    ? 'ADDED TO MY BATCHES'
-                                    : 'ACCESS BATCH',
-                                onPressed: () async {
-                                  if (hasAccess) {
-                                    message(
-                                      context,
-                                      'This batch is already in My Batches.',
-                                    );
-                                    return;
-                                  }
-
-                                  try {
-                                    await db
-                                        .collection('users')
-                                        .doc(uid)
-                                        .collection('batchAccess')
-                                        .doc(doc.id)
-                                        .set({
-                                      'batchId': doc.id,
-                                      'batchName': name,
-                                      'grantedAt': FieldValue.serverTimestamp(),
-                                      'grantedBy': uid,
-                                      'source': 'self',
-                                    });
-
-                                    if (context.mounted) {
-                                      message(
-                                        context,
-                                        'Batch added to My Batches.',
-                                      );
-                                    }
-                                  } catch (e) {
-                                    if (context.mounted) {
-                                      message(
-                                        context,
-                                        'Could not add batch: $e',
-                                      );
-                                    }
-                                  }
-                                },
-                              ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                );
-              },
-            );
-          }).toList(),
-        );
+        if (docs.isEmpty) return const Center(child: Text('No batches available right now.'));
+        return ListView(padding: const EdgeInsets.all(16), children: docs.map((doc) {
+          final data = doc.data();
+          return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+            stream: db.collection('users').doc(uid).collection('batchAccess').doc(doc.id).snapshots(),
+            builder: (context, access) {
+              final a = access.data?.data() ?? <String, dynamic>{};
+              final exp = a['expiresAt']; final src = a['source'];
+              final hasAccess = access.data?.exists == true &&
+                (src == 'admin' || src == 'self' || src == 'payment' ||
+                (src == 'rewarded_ads' && exp is Timestamp && exp.toDate().isAfter(DateTime.now())));
+              final name = data['name']?.toString() ?? 'Batch';
+              final image = data['thumbnailUrl']?.toString() ?? '';
+              return Card(margin: const EdgeInsets.only(bottom: 16), clipBehavior: Clip.antiAlias,
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  if (image.isNotEmpty) Image.network(image, height: 160, width: double.infinity, fit: BoxFit.cover,
+                    errorBuilder: (_, __, ___) => batchPlaceholder()) else batchPlaceholder(),
+                  Padding(padding: const EdgeInsets.all(15), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(name, style: const TextStyle(fontSize: 19, fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 8),
+                    Row(children: [
+                      const Icon(Icons.calendar_month, size: 16, color: secondaryText),
+                      const SizedBox(width: 6),
+                      Expanded(child: Text('Start: ${_date(data['startDate'])}  •  End: ${_date(data['endDate'])}',
+                        style: const TextStyle(color: secondaryText, fontSize: 12))),
+                    ]),
+                    const SizedBox(height: 6),
+                    const Row(children: [
+                      Icon(Icons.menu_book, size: 16, color: secondaryText), SizedBox(width: 6),
+                      Expanded(child: Text('Complete Batch Lectures and Notes',
+                        style: TextStyle(color: secondaryText, fontSize: 12))),
+                    ]),
+                    const SizedBox(height: 14),
+                    Row(children: [
+                      Expanded(child: OutlinedButton(
+                        style: OutlinedButton.styleFrom(foregroundColor: const Color(0xFF2563EB),
+                          side: const BorderSide(color: Color(0xFF2563EB)), padding: const EdgeInsets.symmetric(vertical: 13)),
+                        onPressed: () => Navigator.push(context, MaterialPageRoute(
+                          builder: (_) => StudentBatchContentScreen(batchId: doc.id, batchName: name, previewOnly: true)),
+                        child: const Text('STUDY', style: TextStyle(fontWeight: FontWeight.bold)))),
+                      const SizedBox(width: 10),
+                      Expanded(child: ElevatedButton(
+                        style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF65A30D), foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 13)),
+                        onPressed: access.connectionState == ConnectionState.waiting || hasAccess ? null : () async {
+                          try {
+                            await db.collection('users').doc(uid).collection('batchAccess').doc(doc.id).set({
+                              'batchId': doc.id, 'batchName': name, 'grantedAt': FieldValue.serverTimestamp(),
+                              'grantedBy': uid, 'source': 'self',
+                            });
+                            if (context.mounted) message(context, 'Batch added to My Batches.');
+                          } catch (e) {
+                            if (context.mounted) message(context, 'Could not add batch: $e');
+                          }
+                        },
+                        child: Text(hasAccess ? 'ENROLLED' : 'ENROLL NOW', style: const TextStyle(fontWeight: FontWeight.bold)))),
+                    ]),
+                  ])),
+                ]));
+            },
+          );
+        }).toList());
       },
     );
   }
@@ -3319,86 +3291,38 @@ class MyBatchesScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final uid = FirebaseAuth.instance.currentUser!.uid;
-
     return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-      stream: db
-          .collection('users')
-          .doc(uid)
-          .collection('batchAccess')
-          .snapshots(),
+      stream: db.collection('users').doc(uid).collection('batchAccess').snapshots(),
       builder: (context, snapshot) {
-        if (snapshot.hasError) {
-          return const Center(child: Text('Could not load your batches.'));
-        }
-        if (!snapshot.hasData) {
-          return const Center(child: CircularProgressIndicator());
-        }
-
+        if (snapshot.hasError) return const Center(child: Text('Could not load your batches.'));
+        if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
         final docs = snapshot.data!.docs.where((doc) {
-          final data = doc.data();
-          final source = data['source'];
-          final expiry = data['expiresAt'];
-          return source == 'admin' ||
-              source == 'self' ||
-              source == 'payment' ||
-              (source == 'rewarded_ads' &&
-                  expiry is Timestamp &&
-                  expiry.toDate().isAfter(DateTime.now()));
+          final d = doc.data(); final src = d['source']; final exp = d['expiresAt'];
+          return src == 'admin' || src == 'self' || src == 'payment' ||
+            (src == 'rewarded_ads' && exp is Timestamp && exp.toDate().isAfter(DateTime.now()));
         }).toList();
-        if (docs.isEmpty) {
-          return const Center(
-            child: Text('No active batches. Contact the admin to get access.'),
+        if (docs.isEmpty) return const Center(child: Text('No active batches. Explore batches to enroll.'));
+        return ListView(padding: const EdgeInsets.all(16), children: docs.map((accessDoc) {
+          final id = accessDoc.id;
+          return FutureBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+            future: db.collection('batches').doc(id).get(),
+            builder: (context, batch) {
+              if (!batch.hasData || !batch.data!.exists) return const SizedBox.shrink();
+              final data = batch.data!.data()!; final name = data['name']?.toString() ?? 'Batch';
+              final image = data['thumbnailUrl']?.toString() ?? '';
+              return Card(margin: const EdgeInsets.only(bottom: 12), child: ListTile(
+                leading: image.isEmpty ? const Icon(Icons.school, color: green) :
+                  ClipRRect(borderRadius: BorderRadius.circular(8), child: Image.network(image, width: 54, height: 54,
+                    fit: BoxFit.cover, errorBuilder: (_, __, ___) => const Icon(Icons.school, color: green))),
+                title: Text(name, style: const TextStyle(fontWeight: FontWeight.bold)),
+                subtitle: const Text('Open batch overview and content'),
+                trailing: const Icon(Icons.chevron_right, color: green),
+                onTap: () => Navigator.push(context, MaterialPageRoute(
+                  builder: (_) => StudentBatchContentScreen(batchId: id, batchName: name))),
+              ));
+            },
           );
-        }
-
-        return ListView(
-          padding: const EdgeInsets.all(16),
-          children: docs.map((accessDoc) {
-            final batchId = accessDoc.id;
-
-            return FutureBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-              future: db.collection('batches').doc(batchId).get(),
-              builder: (context, batch) {
-                if (!batch.hasData || !batch.data!.exists) {
-                  return const SizedBox.shrink();
-                }
-
-                final data = batch.data!.data()!;
-                final name = data['name']?.toString() ?? 'Batch';
-                final image = data['thumbnailUrl']?.toString() ?? '';
-
-                return Card(
-                  margin: const EdgeInsets.only(bottom: 12),
-                  child: ListTile(
-                    leading: image.isEmpty
-                        ? const Icon(Icons.school, color: green)
-                        : Image.network(
-                            image,
-                            width: 50,
-                            height: 50,
-                            fit: BoxFit.cover,
-                          ),
-                    title: Text(
-                      name,
-                      style: const TextStyle(fontWeight: FontWeight.bold),
-                    ),
-                    subtitle: const Text('Access granted'),
-                    trailing: const Icon(Icons.chevron_right, color: green),
-                    onTap: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => StudentBatchContentScreen(
-                          batchId: batchId,
-                          batchName: name,
-                        ),
-                      ),
-                    ),
-                  ),
-                );
-              },
-            );
-          }).toList(),
-        );
+        }).toList());
       },
     );
   }
@@ -3407,190 +3331,114 @@ class MyBatchesScreen extends StatelessWidget {
 // READ-ONLY STUDENT CONTENT
 
 class StudentBatchContentScreen extends StatelessWidget {
-  final String batchId;
-  final String batchName;
-  final String parentId;
-  final String title;
+  final String batchId, batchName, parentId, title;
+  final bool previewOnly;
+  const StudentBatchContentScreen({super.key, required this.batchId, required this.batchName,
+    this.previewOnly = false, this.parentId = '', String? title}) : title = title ?? batchName;
 
-  const StudentBatchContentScreen({
-    super.key,
-    required this.batchId,
-    required this.batchName,
-    this.parentId = '',
-    String? title,
-  }) : title = title ?? batchName;
+  bool _valid(DocumentSnapshot<Map<String, dynamic>>? doc) {
+    if (doc == null || !doc.exists) return false;
+    final d = doc.data() ?? <String, dynamic>{}; final src = d['source']; final exp = d['expiresAt'];
+    return src == 'admin' || src == 'self' || src == 'payment' ||
+      (src == 'rewarded_ads' && exp is Timestamp && exp.toDate().isAfter(DateTime.now()));
+  }
+
+  Widget _contentList(BuildContext context) {
+    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      stream: db.collection('batches').doc(batchId).collection('items')
+        .where('parentId', isEqualTo: parentId).snapshots(),
+      builder: (context, snapshot) {
+        if (snapshot.hasError) return const Center(child: Text('Could not load batch content.'));
+        if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
+        final docs = snapshot.data!.docs;
+        if (docs.isEmpty) return const Center(child: Text('No content in this folder.'));
+        final folders = docs.where((d) => d.data()['type'] == 'folder').toList();
+        final resources = docs.where((d) => d.data()['type'] == 'resource').toList();
+        return ListView(padding: const EdgeInsets.all(16), children: [
+          if (folders.isNotEmpty) ...[
+            const Text('FOLDERS', style: TextStyle(fontWeight: FontWeight.bold)), const SizedBox(height: 8),
+            ...folders.map((doc) {
+              final name = doc.data()['title']?.toString() ?? 'Folder';
+              return Card(child: ListTile(leading: const Icon(Icons.folder_rounded, color: green, size: 30),
+                title: Text(name), trailing: const Icon(Icons.chevron_right, color: green),
+                onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) =>
+                  StudentBatchContentScreen(batchId: batchId, batchName: batchName, previewOnly: previewOnly,
+                    parentId: doc.id, title: name)))));
+            }),
+          ],
+          if (resources.isNotEmpty) ...[
+            const SizedBox(height: 16), const Text('STUDY RESOURCES', style: TextStyle(fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            ...resources.map((doc) {
+              final d = doc.data(); final name = d['title']?.toString() ?? 'Resource';
+              final category = d['category']?.toString() ?? 'Other'; final url = d['url']?.toString() ?? '';
+              final thumb = d['thumbnailUrl']?.toString() ?? '';
+              return Card(child: ListTile(
+                leading: thumb.isEmpty ? const Icon(Icons.insert_drive_file, color: green) :
+                  Image.network(thumb, width: 45, height: 45, fit: BoxFit.cover,
+                    errorBuilder: (_, __, ___) => const Icon(Icons.insert_drive_file)),
+                title: Text(name), subtitle: Text(category),
+                trailing: IconButton(icon: const Icon(Icons.open_in_new, color: green),
+                  onPressed: () { if (url.isNotEmpty) openResourceLink(context, url);
+                    else message(context, 'Resource link is missing.'); }),
+                onTap: () { if (url.isNotEmpty) openResourceLink(context, url);
+                  else message(context, 'Resource link is missing.'); },
+              ));
+            }),
+          ],
+        ]);
+      },
+    );
+  }
+
+  Widget _overview() {
+    return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+      stream: db.collection('batches').doc(batchId).snapshots(),
+      builder: (context, snapshot) {
+        if (snapshot.hasError) return const Center(child: Text('Could not load batch overview.'));
+        if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
+        final d = snapshot.data!.data() ?? <String, dynamic>{};
+        final description = d['description']?.toString().trim() ?? '';
+        final image = d['thumbnailUrl']?.toString() ?? '';
+        return ListView(padding: const EdgeInsets.all(16), children: [
+          if (image.isNotEmpty) ClipRRect(borderRadius: BorderRadius.circular(14),
+            child: Image.network(image, height: 190, width: double.infinity, fit: BoxFit.cover,
+              errorBuilder: (_, __, ___) => batchPlaceholder())),
+          const SizedBox(height: 16),
+          Text(batchName, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 10),
+          Text(description.isEmpty ? 'No batch description available.' : description,
+            style: const TextStyle(color: secondaryText, height: 1.5)),
+        ]);
+      },
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final uid = FirebaseAuth.instance.currentUser!.uid;
-
-    // Stream keeps the screen updated if admin cancels access.
     return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-      stream: db
-          .collection('users')
-          .doc(uid)
-          .collection('batchAccess')
-          .doc(batchId)
-          .snapshots(),
+      stream: db.collection('users').doc(uid).collection('batchAccess').doc(batchId).snapshots(),
       builder: (context, access) {
-        if (access.connectionState == ConnectionState.waiting) {
-          return const LoadingScreen();
-        }
-
-        final accessData = access.data?.data() ?? <String, dynamic>{};
-        final expiry = accessData['expiresAt'];
-        final source = accessData['source'];
-        final validAccess = access.data?.exists == true &&
-            (source == 'admin' ||
-                source == 'self' ||
-                source == 'payment' ||
-                (source == 'rewarded_ads' &&
-                    expiry is Timestamp &&
-                    expiry.toDate().isAfter(DateTime.now())));
-        if (access.hasError || !validAccess) {
-          return Scaffold(
+        if (!previewOnly) {
+          if (access.connectionState == ConnectionState.waiting) return const LoadingScreen();
+          if (access.hasError || !_valid(access.data)) return Scaffold(
             appBar: AppBar(title: const Text('Batch Locked')),
-            body: const Center(
-              child: Padding(
-                padding: EdgeInsets.all(24),
-                child: Text(
-                  'Your access to this batch is not active. Contact support if you need help.',
-                  textAlign: TextAlign.center,
-                ),
-              ),
-            ),
-          );
+            body: const Center(child: Padding(padding: EdgeInsets.all(24),
+              child: Text('Your access to this batch is not active. Contact support if you need help.',
+                textAlign: TextAlign.center))));
         }
-
-        return Scaffold(
-          appBar: AppBar(
-            title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
-          ),
-          body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-            stream: db
-                .collection('batches')
-                .doc(batchId)
-                .collection('items')
-                .where('parentId', isEqualTo: parentId)
-                .snapshots(),
-            builder: (context, snapshot) {
-              if (snapshot.hasError) {
-                return const Center(
-                  child: Text('Could not load batch content.'),
-                );
-              }
-              if (!snapshot.hasData) {
-                return const Center(child: CircularProgressIndicator());
-              }
-
-              final docs = snapshot.data!.docs;
-              if (docs.isEmpty) {
-                return const Center(child: Text('No content in this folder.'));
-              }
-
-              final folders =
-                  docs.where((d) => d.data()['type'] == 'folder').toList();
-              final resources =
-                  docs.where((d) => d.data()['type'] == 'resource').toList();
-
-              return ListView(
-                padding: const EdgeInsets.all(16),
-                children: [
-                  if (folders.isNotEmpty) ...[
-                    const Text(
-                      'FOLDERS',
-                      style: TextStyle(fontWeight: FontWeight.bold),
-                    ),
-                    const SizedBox(height: 8),
-                    ...folders.map((doc) {
-                      final data = doc.data();
-                      final name = data['title']?.toString() ?? 'Folder';
-
-                      return Card(
-                        child: ListTile(
-                          leading: const Icon(
-                            Icons.folder_rounded,
-                            color: green,
-                            size: 30,
-                          ),
-                          title: Text(name),
-                          trailing: const Icon(
-                            Icons.chevron_right,
-                            color: green,
-                          ),
-                          onTap: () => Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) => StudentBatchContentScreen(
-                                batchId: batchId,
-                                batchName: batchName,
-                                parentId: doc.id,
-                                title: name,
-                              ),
-                            ),
-                          ),
-                        ),
-                      );
-                    }),
-                  ],
-                  if (resources.isNotEmpty) ...[
-                    const SizedBox(height: 16),
-                    const Text(
-                      'STUDY RESOURCES',
-                      style: TextStyle(fontWeight: FontWeight.bold),
-                    ),
-                    const SizedBox(height: 8),
-                    ...resources.map((doc) {
-                      final data = doc.data();
-                      final name = data['title']?.toString() ?? 'Resource';
-                      final category =
-                          data['category']?.toString() ?? 'Other';
-                      final url = data['url']?.toString() ?? '';
-                      final thumb = data['thumbnailUrl']?.toString() ?? '';
-
-                      return Card(
-                        child: ListTile(
-                          leading: thumb.isEmpty
-                              ? const Icon(
-                                  Icons.insert_drive_file,
-                                  color: green,
-                                )
-                              : Image.network(
-                                  thumb,
-                                  width: 45,
-                                  height: 45,
-                                  fit: BoxFit.cover,
-                                  errorBuilder: (_, __, ___) =>
-                                      const Icon(Icons.insert_drive_file),
-                                ),
-                          title: Text(name),
-                          subtitle: Text(category),
-                          trailing: IconButton(
-                            icon: const Icon(Icons.open_in_new, color: green),
-                            onPressed: () {
-                              if (url.isNotEmpty) {
-                                openResourceLink(context, url);
-                              } else {
-                                message(context, 'Resource link is missing.');
-                              }
-                            },
-                          ),
-                          onTap: () {
-                            if (url.isNotEmpty) {
-                              openResourceLink(context, url);
-                            } else {
-                              message(context, 'Resource link is missing.');
-                            }
-                          },
-                        ),
-                      );
-                    }),
-                  ],
-                ],
-              );
-            },
-          ),
-        );
+        if (parentId.isNotEmpty) return Scaffold(
+          appBar: AppBar(title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis)),
+          body: _contentList(context));
+        return DefaultTabController(length: 2, child: Scaffold(
+          appBar: AppBar(title: Text(batchName, maxLines: 1, overflow: TextOverflow.ellipsis),
+            bottom: const TabBar(tabs: [
+              Tab(text: 'OVERVIEW', icon: Icon(Icons.info_outline)),
+              Tab(text: 'CONTENT', icon: Icon(Icons.menu_book_outlined)),
+            ])),
+          body: TabBarView(children: [_overview(), _contentList(context)]),
+        ));
       },
     );
   }
