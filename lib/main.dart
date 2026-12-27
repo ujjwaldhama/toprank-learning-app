@@ -32,6 +32,9 @@ const String thumbnailFunctionUrl =
 const String notificationWorkerUrl =
     'https://toprank-notification-worker.toprank-notification-sender.workers.dev/';
 
+const String accessBackendUrl =
+    'https://toprank-access-postback.toprank-notification-sender.workers.dev';
+
 /// After an item is saved, optionally publish it to every student and ask
 /// the trusted Cloudflare Worker to deliver the FCM push notification.
 Future<String?> offerNotifyAllStudents(
@@ -446,6 +449,31 @@ class BrandLogo extends StatelessWidget {
   }
 }
 
+/// Confirms the signed-in Firebase user with the TOPRANK Access Backend.
+/// This verifies identity only; it does not grant or change batch access.
+Future<bool> verifyFirebaseUserWithAccessBackend(User user) async {
+  try {
+    final idToken = await user.getIdToken();
+    if (idToken == null || idToken.isEmpty) return false;
+
+    final response = await http.post(
+      Uri.parse('$accessBackendUrl/auth/verify'),
+      headers: {
+        'Authorization': 'Bearer $idToken',
+        'Content-Type': 'application/json',
+      },
+    ).timeout(const Duration(seconds: 20));
+
+    if (response.statusCode != 200) return false;
+    final result = jsonDecode(response.body);
+    return result is Map &&
+        result['authenticated'] == true &&
+        result['uid'] == user.uid;
+  } catch (_) {
+    return false;
+  }
+}
+
 // AUTH GATE
 
 class AuthGate extends StatelessWidget {
@@ -462,30 +490,44 @@ class AuthGate extends StatelessWidget {
 
         final user = auth.data;
         if (user == null) return const LoginScreen();
-        TopRankNotifications.saveCurrentUserToken();
-
-        return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-          stream: db.collection('users').doc(user.uid).snapshots(),
-          builder: (context, profile) {
-            if (profile.connectionState == ConnectionState.waiting) {
+        return FutureBuilder<bool>(
+          future: verifyFirebaseUserWithAccessBackend(user),
+          builder: (context, verification) {
+            if (verification.connectionState == ConnectionState.waiting) {
               return const LoadingScreen();
             }
 
-            if (profile.hasError ||
-                !profile.hasData ||
-                !profile.data!.exists) {
+            if (verification.data != true) {
               return const ProblemScreen(
-                text: 'Account profile could not be verified.',
+                text: 'Secure sign-in verification failed. Check your internet connection and log in again.',
               );
             }
 
-            final role = profile.data!.data()?['role'];
-            if (role == 'admin') return const AdminDashboard();
-            if (role == 'student') {
-              return StudentHomeWithWelcomePopup(userId: user.uid);
-            }
+            TopRankNotifications.saveCurrentUserToken();
+            return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+              stream: db.collection('users').doc(user.uid).snapshots(),
+              builder: (context, profile) {
+                if (profile.connectionState == ConnectionState.waiting) {
+                  return const LoadingScreen();
+                }
 
-            return const ProblemScreen(text: 'Invalid account role.');
+                if (profile.hasError ||
+                    !profile.hasData ||
+                    !profile.data!.exists) {
+                  return const ProblemScreen(
+                    text: 'Account profile could not be verified.',
+                  );
+                }
+
+                final role = profile.data!.data()?['role'];
+                if (role == 'admin') return const AdminDashboard();
+                if (role == 'student') {
+                  return StudentHomeWithWelcomePopup(userId: user.uid);
+                }
+
+                return const ProblemScreen(text: 'Invalid account role.');
+              },
+            );
           },
         );
       },
